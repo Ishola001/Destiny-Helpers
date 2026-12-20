@@ -1,0 +1,25 @@
+{
+  "name": "Destiny Helper \u2014 JAMB Learning Platform",
+  "short_name": "Destiny Helper",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f4f7fb",
+  "theme_color": "#1d4ed8",
+  "icons": [
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ],
+  "orientation": "portrait-primary",
+  "description": "Learn JAMB topics, practise past questions and take CBT examinations."
+}

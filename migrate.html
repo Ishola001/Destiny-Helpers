@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Destiny Helper — Firebase → Supabase migration</title>
+<style>body{font-family:system-ui,Arial;max-width:720px;margin:20px auto;padding:0 14px;line-height:1.45}button{padding:12px 18px;font-size:1rem;border:0;border-radius:8px;background:#173ea5;color:#fff}pre{background:#0f172a;color:#e2e8f0;padding:12px;border-radius:8px;white-space:pre-wrap;min-height:160px}.warn{background:#fef3c7;padding:10px;border-radius:8px}</style></head>
+<body>
+<h2>Copy data: Firebase → Supabase</h2>
+<p class="warn"><b>Run this once</b>, after you have run <code>SUPABASE-SETUP.sql</code> in Supabase and while Firebase can still be read (Blaze plan, or after the daily quota resets). It only <b>reads</b> Firebase and <b>writes</b> to Supabase. Nothing in Firebase is changed or deleted. Running it twice is safe (it overwrites with the same data).</p>
+<button id="go">Start copying</button>
+<pre id="log">Ready.</pre>
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import { getFirestore, collection, collectionGroup, getDocs } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2.57.4";
+const firebaseConfig = {
+  apiKey: "AIzaSyD4GUp44LdW3N-ujV98CaT1snp5DLB-uWw", authDomain: "destiny-helper-l.firebaseapp.com",
+  projectId: "destiny-helper-l", storageBucket: "destiny-helper-l.firebasestorage.app",
+  messagingSenderId: "567556173183", appId: "1:567556173183:web:846165c1778384e0473e4a"
+};
+const supabase = createClient("https://clonwfhkdtrcblwfilpf.supabase.co", "sb_publishable_QYM2C0DblH9DSmykFzok5Q_EbLoOibz", { auth: { persistSession: false, autoRefreshToken: false } });
+const COLLECTIONS = ["students","deletedStudents","classroomExams","classroomSubmissions","classroomAnswerKeys","lbArchive","notifs","qa","questions","adminData","appControl","pushSubscriptions"];
+const log = (m) => { const el = document.getElementById("log"); el.textContent += "\n" + m; el.scrollTop = el.scrollHeight; };
+const plain = (v) => JSON.parse(JSON.stringify(v, (k, x) => (x && typeof x === "object" && typeof x.toMillis === "function") ? x.toMillis() : x));
+async function push(rows) {
+  for (let i = 0; i < rows.length; i += 100) {
+    const ops = rows.slice(i, i + 100);
+    const { error } = await supabase.rpc("dh_apply", { ops });
+    if (error) throw new Error(error.message || JSON.stringify(error));
+  }
+}
+document.getElementById("go").onclick = async () => {
+  const btn = document.getElementById("go"); btn.disabled = true;
+  try {
+    const app = initializeApp(firebaseConfig); const db = getFirestore(app); const auth = getAuth(app);
+    log("Signing in to Firebase…"); await signInAnonymously(auth);
+    const totals = {};
+    for (const name of COLLECTIONS) {
+      log("Reading " + name + "…");
+      const snap = await getDocs(collection(db, name));
+      const rows = snap.docs.map((d) => ({ op: "set", path: name + "/" + d.id, coll: name, cg: name, id: d.id, data: plain(d.data()) }));
+      await push(rows); totals[name] = rows.length; log("  copied " + rows.length + " from " + name);
+    }
+    log("Reading chat messages…");
+    const chat = await getDocs(collectionGroup(db, "chat"));
+    const crows = chat.docs.map((d) => { const sid = d.ref.parent.parent.id; return { op: "set", path: "students/" + sid + "/chat/" + d.id, coll: "students/" + sid + "/chat", cg: "chat", id: d.id, data: plain(d.data()) }; });
+    await push(crows); totals.chat = crows.length; log("  copied " + crows.length + " chat messages");
+    log("\nChecking Supabase counts…");
+    let good = true;
+    for (const [name, n] of Object.entries(totals)) {
+      const q = name === "chat" ? supabase.from("docs").select("path", { count: "exact", head: true }).eq("cg", "chat") : supabase.from("docs").select("path", { count: "exact", head: true }).eq("coll", name);
+      const { count, error } = await q; if (error) throw new Error(error.message);
+      const same = count === n; if (!same) good = false; log((same ? "✓ " : "✗ ") + name + ": Firebase " + n + " / Supabase " + count);
+    }
+    log(good ? "\nDONE. Everything was copied. You can now use the new app." : "\nFinished, but some counts differ. Run it again, or send me this log.");
+  } catch (e) { log("\nERROR: " + (e && e.message || e)); btn.disabled = false; }
+};
+</script></body></html>
