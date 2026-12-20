@@ -2601,6 +2601,7 @@
     function render() {
       renderCore();
       afterRender();
+      restoreCbtCalculator();
     }
 
     function afterRender() {
@@ -4831,13 +4832,29 @@
       const a=document.createElement('a');a.download='Destiny-Helper-Weekly-Leaderboard.png';a.href=c.toDataURL('image/png');a.click();
     }
     // Shared calculator controls for normal and assigned CBT.
+    // The page re-renders on data syncs/focus changes, which rebuilds the calculator
+    // markup (hidden, display "0"). Keep its state here and re-apply after each render.
+    var cbtCalcState={open:false,value:'0'};
+    function restoreCbtCalculator(){
+      const el=document.getElementById('cbtCalculator');
+      if(!el){cbtCalcState.open=false;cbtCalcState.value='0';return;}
+      el.style.display=cbtCalcState.open?'block':'none';
+      const d=document.getElementById('cbtCalcDisplay');if(d)d.value=cbtCalcState.value;
+      const trigger=document.querySelector('[aria-controls=\"cbtCalculator\"]');
+      if(trigger)trigger.setAttribute('aria-expanded',String(cbtCalcState.open));
+    }
     function toggleCbtCalculator(force){
       const el=document.getElementById('cbtCalculator');if(!el)return;
       const open=force===true||(force!==false&&el.style.display==='none');
       el.style.display=open?'block':'none';
+      cbtCalcState.open=open;
       const trigger=document.querySelector('[aria-controls=\"cbtCalculator\"]');if(trigger)trigger.setAttribute('aria-expanded',String(open));
     }
     function cbtCalcKey(k){
+      cbtCalcKeyRaw(k);
+      const d=document.getElementById('cbtCalcDisplay');if(d)cbtCalcState.value=d.value;
+    }
+    function cbtCalcKeyRaw(k){
       const d=document.getElementById('cbtCalcDisplay');if(!d)return;let v=d.value||'0';
       if(k==='C'){d.value='0';return;}
       if(k==='⌫'){d.value=v.length>1?v.slice(0,-1):'0';return;}
