@@ -32,18 +32,28 @@ document.getElementById("go").onclick = async () => {
   const btn = document.getElementById("go"); btn.disabled = true;
   try {
     const app = initializeApp(firebaseConfig); const db = getFirestore(app); const auth = getAuth(app);
-    log("Signing in to Firebase…"); await signInAnonymously(auth);
-    const totals = {};
+    log("Signing in to Firebase… (waits up to 30 seconds)");
+    try {
+      await Promise.race([signInAnonymously(auth), new Promise((_, rej) => setTimeout(() => rej(new Error("Sign-in timed out. Check your internet, then try again.")), 30000))]);
+      log("Signed in ✓");
+    } catch (e) {
+      log("Sign-in did not finish (" + (e.code || e.message) + "). Continuing without it; if reading fails below, Firebase is still blocking (daily limit) or the rules need a signed-in user.");
+    }
+    const totals = {}, failed = [];
     for (const name of COLLECTIONS) {
       log("Reading " + name + "…");
-      const snap = await getDocs(collection(db, name));
-      const rows = snap.docs.map((d) => ({ op: "set", path: name + "/" + d.id, coll: name, cg: name, id: d.id, data: plain(d.data()) }));
-      await push(rows); totals[name] = rows.length; log("  copied " + rows.length + " from " + name);
+      try {
+        const snap = await Promise.race([getDocs(collection(db, name)), new Promise((_, rej) => setTimeout(() => rej(new Error("timed out after 60s")), 60000))]);
+        const rows = snap.docs.map((d) => ({ op: "set", path: name + "/" + d.id, coll: name, cg: name, id: d.id, data: plain(d.data()) }));
+        await push(rows); totals[name] = rows.length; log("  copied " + rows.length + " from " + name);
+      } catch (e) { failed.push(name); log("  ✗ could not copy " + name + ": " + (e.code || e.message) + (String(e.code||e.message).includes("resource-exhausted") ? "  (Firebase daily limit — try again after it resets)" : "")); }
     }
     log("Reading chat messages…");
-    const chat = await getDocs(collectionGroup(db, "chat"));
-    const crows = chat.docs.map((d) => { const sid = d.ref.parent.parent.id; return { op: "set", path: "students/" + sid + "/chat/" + d.id, coll: "students/" + sid + "/chat", cg: "chat", id: d.id, data: plain(d.data()) }; });
-    await push(crows); totals.chat = crows.length; log("  copied " + crows.length + " chat messages");
+    try {
+      const chat = await getDocs(collectionGroup(db, "chat"));
+      const crows = chat.docs.map((d) => { const sid = d.ref.parent.parent.id; return { op: "set", path: "students/" + sid + "/chat/" + d.id, coll: "students/" + sid + "/chat", cg: "chat", id: d.id, data: plain(d.data()) }; });
+      await push(crows); totals.chat = crows.length; log("  copied " + crows.length + " chat messages");
+    } catch (e) { failed.push("chat"); log("  ✗ could not copy chat: " + (e.code || e.message)); }
     log("\nChecking Supabase counts…");
     let good = true;
     for (const [name, n] of Object.entries(totals)) {
@@ -51,7 +61,7 @@ document.getElementById("go").onclick = async () => {
       const { count, error } = await q; if (error) throw new Error(error.message);
       const same = count === n; if (!same) good = false; log((same ? "✓ " : "✗ ") + name + ": Firebase " + n + " / Supabase " + count);
     }
-    log(good ? "\nDONE. Everything was copied. You can now use the new app." : "\nFinished, but some counts differ. Run it again, or send me this log.");
+    log(failed.length ? "\nNOT COMPLETE. Could not copy: " + failed.join(", ") + ". Run it again later; already-copied data is safe." : good ? "\nDONE. Everything was copied. You can now use the new app." : "\nFinished, but some counts differ. Run it again, or send me this log.");
   } catch (e) { log("\nERROR: " + (e && e.message || e)); btn.disabled = false; }
 };
 </script></body></html>
