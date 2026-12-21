@@ -1850,7 +1850,7 @@ if (event.state.subjectId) state.selectedSubjectId = event.state.subjectId;
     // Paste the Firebase Web Push public VAPID key here after generating it
     // with `npx web-push generate-vapid-keys`. Background delivery also needs
     // the included Firebase Cloud Function deployed with the matching private key.
-    const DH_PUSH_VAPID_PUBLIC_KEY = 'BAVGZl8dJozlrEPpOZ4gB3smGd7CV9F_saNVN7XeoCV2feItIZnmacFSVNEcxJBT3E_tBYS3jEjNfR5DZ2i8jSA';
+    const DH_PUSH_VAPID_PUBLIC_KEY = 'BPPmQto0vyZaDXCqKsfAWmMFEzZxmZX2C2TuU13V7ywxTxDvPTOcbzntxy2nMK4m0LZyrBnNHtCnBegAdN_FHlc';
     function vapidBytes(base64String) {
       const padding = '='.repeat((4 - base64String.length % 4) % 4);
       const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
@@ -1864,7 +1864,7 @@ if (event.state.subjectId) state.selectedSubjectId = event.state.subjectId;
       let sub = await reg.pushManager.getSubscription();
       if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly:true, applicationServerKey:vapidBytes(DH_PUSH_VAPID_PUBLIC_KEY) });
       if (!window.cloud?.savePushSubscription) throw new Error('The portal cloud connection is not ready. Please try again in a moment.');
-      await window.cloud.savePushSubscription(sub.toJSON());
+      await window.cloud.savePushSubscription(sub.toJSON(), recipientName());
       return true;
     }
     async function requestSystemNotifications() {
@@ -1877,7 +1877,8 @@ if (event.state.subjectId) state.selectedSubjectId = event.state.subjectId;
       try {
         if ('serviceWorker' in navigator) await navigator.serviceWorker.ready;
       } catch (e) { console.warn('Service worker not ready for notifications:', e); }
-      showToast('Phone notifications are enabled. New alerts can appear while Destiny Helper is open or active.');
+      try { await registerBackgroundPushSubscription(); showToast('Background notifications are on.'); }
+      catch (e) { console.warn(e); showToast('Could not turn on background notifications: ' + e.message); }
     }
     function showSystemNotification(n) {
       if (!('Notification' in window) || Notification.permission !== 'granted') return;
@@ -7091,18 +7092,20 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
       return out;
     },
     adopt(data) { applyStudentDoc(slug(data.name), data); App.saveLocal(); },
-    async savePushSubscription(subscription) {
+    async savePushSubscription(subscription, who) {
       await authSoft();
-      if (!db || !auth?.currentUser || !me) throw new Error('Sign in before registering push notifications.');
+      if (!db || !auth?.currentUser || !who) throw new Error('Sign in before registering push notifications.');
       const uid = auth.currentUser.uid;
-      const id = slug(me) + '-' + uid;
-      await setDoc(doc(db, 'pushSubscriptions', id), { studentName:me, uid, subscription:clean(subscription), updatedAt:Date.now() }, { merge:true });
+      const id = slug(who) + '-' + String(subscription.endpoint).slice(-40).replace(/[^a-zA-Z0-9_-]/g, '');
+      await setDoc(doc(db, 'pushSubscriptions', id), { studentName:who, uid, subscription:clean(subscription), updatedAt:Date.now() }, { merge:true });
     }
   };
 
   authSoft().then(() => { if (db) onSnapshot(doc(db, 'appControl', 'updates'), applyUpdateControl, e => console.warn('app update control', e)); }).catch(e => console.warn('Firebase startup auth unavailable:', e));
 
   const st0 = App.st();
+  // Re-save this phone's subscription on each start if permission was already given.
+  if (window.Notification && Notification.permission === 'granted') setTimeout(() => { try { requestSystemNotifications(); } catch (e) {} }, 6000);
   if (st0.portal === "admin") start("admin");
   else if (st0.portal === "student" && st0.currentStudent) start("student", st0.currentStudent.name);
 </script>
