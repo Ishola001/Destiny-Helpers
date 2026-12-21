@@ -1199,6 +1199,17 @@
     #cbtCalculator { pointer-events: auto; }
 .thread-list.dh-vlist{display:flex;flex-direction:column;gap:.5rem;overflow:visible;max-height:none}
 .dh-vlist .student-thread-item{width:100%;flex:0 0 auto;margin:0;padding:.75rem 2.5rem .75rem .9rem;border:1px solid var(--border);border-radius:10px;cursor:pointer}
+
+.thread-list.dh-vlist .student-thread-item{display:flex;align-items:center;gap:.8rem;padding:.75rem .85rem;border:1px solid var(--border);border-left:5px solid var(--c);border-radius:14px;background:linear-gradient(90deg,color-mix(in srgb,var(--c) 11%,transparent),transparent 75%)}
+.thread-list.dh-vlist .student-thread-item.has-unread{border-color:#16a34a;border-left-color:#16a34a;background:rgba(22,163,74,.12);box-shadow:0 4px 12px rgba(22,163,74,.18)}
+.dh-ava{flex:0 0 46px;height:46px;border-radius:50%;display:grid;place-items:center;background:var(--c);color:#fff;font-weight:800;font-size:1.15rem}
+.dh-who{flex:1;min-width:0;display:flex;flex-direction:column}.dh-who strong,.dh-who small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.dh-who small{opacity:.7}
+.has-unread .dh-who small{opacity:1;font-weight:700}
+.dh-count{min-width:26px;height:26px;padding:0 7px;border-radius:999px;display:grid;place-items:center;background:#16a34a;color:#fff;font-weight:800;font-size:.8rem}
+.dh-syl{display:grid;gap:.85rem;grid-template-columns:repeat(auto-fit,minmax(260px,1fr))}
+.dh-syl-card{display:flex;align-items:center;gap:.9rem;width:100%;padding:1.15rem 1rem;border:0;border-radius:18px;color:#fff;text-align:left;cursor:pointer;font:inherit;box-shadow:0 6px 16px rgba(15,23,42,.18)}
+.dh-syl-icon{font-size:1.6rem;background:rgba(255,255,255,.22);border-radius:14px;padding:.45rem .6rem}
+.dh-syl-text{flex:1;display:flex;flex-direction:column}.dh-syl-text strong{font-size:1.08rem}.dh-syl-go{font-size:1.7rem}
 </style>
 </head>
 <body>
@@ -1824,7 +1835,8 @@
       if (state.view === 'student-questions' && event.state?.view !== 'student-questions') { window.__practiceAttempts = {}; state.preRevealed = {}; }
       window.__handlingDhPop = true;
       state.view = event.state.view || (state.portal === 'student' ? 'student-subjects' : 'admin-panel');
-      if (event.state.subjectId) state.selectedSubjectId = event.state.subjectId;
+      state.sylHome = !!event.state.sylHome;
+if (event.state.subjectId) state.selectedSubjectId = event.state.subjectId;
       if (event.state.topicId) state.selectedTopicId = event.state.topicId;
       if (event.state.subtopicId) state.selectedSubtopicId = event.state.subtopicId;
       notifOpen = false;
@@ -1886,9 +1898,11 @@
         if (!leave) return;
         if (state.activeClassroomCbt && !state.activeClassroomCbt.submitted) { submitClassroomExam(false); return; } else cbtSubmit(false);
       }
-      if (nextView === 'student-questions' && state.view !== 'student-questions') window.__qPage = {};
+      if (nextView === 'student-syllabus' && subjectId !== null) state.sylHome = false;
+if (nextView === 'student-subjects') state.sylViaMenu = state.sylHome = false;
+if (nextView === 'student-questions' && state.view !== 'student-questions') window.__qPage = {};
       if (state.view === 'student-questions' && nextView !== 'student-questions') { window.__practiceAttempts = {}; state.preRevealed = {}; }
-      if (!window.__handlingDhPop && history.state?.dhApp) history.pushState({ dhApp:true, view:nextView, subjectId:subjectId ?? state.selectedSubjectId, topicId:topicId ?? state.selectedTopicId, subtopicId:subtopicId ?? state.selectedSubtopicId }, '', '#' + nextView);
+      if (!window.__handlingDhPop && history.state?.dhApp) history.pushState({ dhApp:true, sylHome:!!state.sylHome, view:nextView, subjectId:subjectId ?? state.selectedSubjectId, topicId:topicId ?? state.selectedTopicId, subtopicId:subtopicId ?? state.selectedSubtopicId }, '', '#' + nextView);
       state.view = nextView;
       if (subjectId !== null) state.selectedSubjectId = subjectId;
       if (topicId !== null) state.selectedTopicId = topicId;
@@ -2198,7 +2212,7 @@
         if (state.selectedSubjectId) {
           entries.push({
             label: "Syllabus & Topics",
-            action: () => setView("student-subjects"),
+            action: () => { state.sylHome = true; state.sylViaMenu = true; setView("student-syllabus"); },
             active: state.view === "student-syllabus"
           });
         }
@@ -3423,7 +3437,21 @@
       render();
     }
 
-    function renderStudentSyllabusAndTopicsView() {
+    function dhSyllabusHome() {
+const ids = state.currentStudent?.subjects || [];
+const list = ids.length ? state.subjects.filter((s) => ids.includes(s.id)) : state.subjects.slice(0, 4);
+const looks = [['#1d4ed8','#3b82f6','📘'],['#047857','#10b981','📗'],['#7c3aed','#a78bfa','📕'],['#c2410c','#f97316','📙']];
+return `<div class="mb-2"><h1>Syllabus &amp; Topics</h1><p class="muted">Choose a subject to see its topics and subtopics.</p></div>
+<div class="dh-syl">${list.map((s, i) => { const [a, b, icon] = looks[i % 4]; const n = s.topics.reduce((x, t) => x + t.subtopics.length, 0); return `
+<button type="button" class="dh-syl-card" style="background:linear-gradient(135deg,${a},${b})" onclick="setView('student-syllabus','${s.id}')">
+<span class="dh-syl-icon">${icon}</span><span class="dh-syl-text"><strong>${escapeHtml(s.name)}</strong><small>${s.topics.length} topics · ${n} subtopics</small></span><span class="dh-syl-go">›</span></button>`; }).join('')}</div>`;
+}
+function dhSylBack() {
+if (!state.sylViaMenu) return setView('student-subjects');
+state.sylHome = true; setView('student-syllabus');
+}
+function renderStudentSyllabusAndTopicsView() {
+if (state.sylHome) return dhSyllabusHome();
       const subj = state.subjects.find((s) => s.id === state.selectedSubjectId) || state.subjects[0];
       state.selectedSubjectId = subj.id;
       const totalQ = subj.topics.reduce((a, t) => a + t.subtopics.reduce((x, st) => x + st.questions.length, 0), 0);
@@ -3455,9 +3483,9 @@
 
       return `
         <div class="breadcrumb">
-          <span class="crumb-link" onclick="setView('student-subjects')">Subjects</span><span>/</span><span>${escapeHtml(subj.name)}</span>
+          <span class="crumb-link" onclick="dhSylBack()">Subjects</span><span>/</span><span>${escapeHtml(subj.name)}</span>
         </div>
-        <div class="card syl-hero"><button type="button" class="btn btn-outline btn-sm mb-1" onclick="setView('student-subjects')">← Back to Subjects</button>
+        <div class="card syl-hero"><button type="button" class="btn btn-outline btn-sm mb-1" onclick="dhSylBack()">← Back to Subjects</button>
           <span class="badge">JAMB Syllabus</span>
           <h1>${escapeHtml(subj.name)}</h1>
           <p>${escapeHtml(subj.syllabus)}</p>
@@ -4327,23 +4355,26 @@ if (!studentNames.includes(state.activePrivateChatStudent)) state.activePrivateC
 const selectedStudent = state.activePrivateChatStudent;
       const messages = selectedStudent ? state.privateChats[selectedStudent] || [] : [];
 
-      const sidebarList = studentNames
-        .map((sName) => {
-          const thread = state.privateChats[sName] || [];
-          const lastMsg = thread[thread.length - 1]?.text || "No messages yet";
-          const unread = thread.filter((m) => m.senderRole === "Student" && !m.read).length;
-          const active = sName === selectedStudent ? "active" : "";
-          return `
-            <div class="student-thread-item ${active}" data-name="${escapeHtml(sName)}" onclick="selectAdminPrivateStudent(this.dataset.name)">
-              <div style="font-weight:700;font-size:0.92rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(sName)}</div>
-              <div class="muted" style="font-size:0.78rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(lastMsg.replace(/\s+/g, " "))}</div>
-              ${unread ? `<span class="thread-unread">${unread}</span>` : ""}
-            </div>
-          `;
-        })
-        .join("");
+      const colors = ["#1d4ed8","#047857","#7c3aed","#c2410c","#be185d","#0e7490"];
+const lastAt = (n) => Number(String((state.privateChats[n] || []).slice(-1)[0]?.id || "").split("-")[1]) || 0;
+const sidebarList = [...studentNames]
+.sort((x, y) => lastAt(y) - lastAt(x) || x.localeCompare(y))
+.map((sName) => {
+const thread = state.privateChats[sName] || [];
+const last = thread[thread.length - 1];
+const preview = last ? (last.text || "📎 Attachment").replace(/\s+/g, " ") : "Tap to start chatting";
+const unread = thread.filter((m) => m.senderRole === "Student" && !m.read).length;
+const color = colors[[...sName].reduce((t, ch) => t + ch.charCodeAt(0), 0) % colors.length];
+return `
+<div class="student-thread-item ${unread ? "has-unread" : ""}" style="--c:${color}" data-name="${escapeHtml(sName)}" onclick="selectAdminPrivateStudent(this.dataset.name)">
+<span class="dh-ava">${escapeHtml(sName.trim().charAt(0).toUpperCase())}</span>
+<span class="dh-who"><strong>${escapeHtml(sName)}</strong><small>${escapeHtml(preview)}</small></span>
+${unread ? `<span class="dh-count">${unread}</span>` : ""}
+</div>`;
+})
+.join("");
 
-      const bubbles = messages.length
+const bubbles = messages.length
         ? messages.map(renderChatBubble).join("")
         : `<p class="muted">No private messages with ${escapeHtml(selectedStudent)} yet.</p>`;
 
@@ -4489,7 +4520,7 @@ function selectAdminPrivateStudent(studentName) {
     function classroomToggleStudent(name){state.classroomSelectedStudents=state.classroomSelectedStudents||[];const i=state.classroomSelectedStudents.indexOf(name);if(i>=0)state.classroomSelectedStudents.splice(i,1);else state.classroomSelectedStudents.push(name);const el=[...document.querySelectorAll('.classroom-student-option')].find(x=>x.dataset.studentName===name);if(el){const on=state.classroomSelectedStudents.includes(name);el.classList.toggle('selected',on);el.setAttribute('aria-pressed',String(on));const dot=el.querySelector('.student-select-dot');if(dot)dot.textContent=on?'✓':'';}const count=document.getElementById('classroomSelectedCount');if(count)count.textContent=state.classroomSelectedStudents.length+' selected';}
     function classroomSelectStudents(all){state.classroomSelectedStudents=all?(state.registeredStudents||[]).map(s=>s.name):[];document.querySelectorAll('.classroom-student-option').forEach(el=>{const on=state.classroomSelectedStudents.includes(el.dataset.studentName);el.classList.toggle('selected',on);el.setAttribute('aria-pressed',String(on));const dot=el.querySelector('.student-select-dot');if(dot)dot.textContent=on?'✓':'';});const count=document.getElementById('classroomSelectedCount');if(count)count.textContent=state.classroomSelectedStudents.length+' selected';}
     function classroomStatusLabel(sub){return sub?.status==='submitted'?'Submitted':sub?.status==='in_progress'?'In progress':'Not started';}
-    function classroomStudentResult(exam,sub){const answers=sub?.answers||{};const questions=exam?.questions||[];const rows=questions.map((q,i)=>{const chosen=classroomIndex(answers[q.id]);const correct=classroomIndex(q.correctIndex);return {q,index:i,chosen,correct,isCorrect:correct!==null&&chosen!==null&&chosen===correct};});const correct=rows.filter(x=>x.isCorrect).length;return {rows,correct,total:rows.length,percentage:Math.round(correct/Math.max(1,rows.length)*100)};}
+    function classroomStudentResult(exam,sub){const answers=sub?.answers||{};const questions=exam?.questions||[];const rows=questions.map((q,i)=>{const chosen=classroomIndex(answers[q.id]);const correct=classroomIndex(q.correctIndex??(state.classroomAnswerKeys||{})[exam?.id]?.[q.id]);return {q,index:i,chosen,correct,isCorrect:correct!==null&&chosen!==null&&chosen===correct};});const correct=rows.filter(x=>x.isCorrect).length;return {rows,correct,total:rows.length,percentage:Math.round(correct/Math.max(1,rows.length)*100)};}
 
     // ===== Student: View results + View corrections (paged, 10 per page) =====
     const dhResultsUi = { examId:null, page:0 };
