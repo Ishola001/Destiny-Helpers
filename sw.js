@@ -1,5 +1,5 @@
 // Destiny Helper offline support. Change VERSION whenever you upload a new index.html.
-const VERSION = "dh-sb10-results";
+const VERSION = "dh-sb11-board";
 const CORE = ["./", "./index.html", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png"];
 
 self.addEventListener("install", (e) => {
