@@ -3704,7 +3704,7 @@ if (state.sylHome) return dhSyllabusHome();
       <div class="form-group mt-2"><label for="cbtSubject">Select Subject</label><select id="cbtSubject" onchange="cbtSubjectChanged()">${allowed.map(x=>`<option value="${x.id}" ${x.id===(allowed.some(a=>a.id===cbtDraft.subjectId)?cbtDraft.subjectId:allowed[0]?.id)?'selected':''}>${escapeHtml(x.name)}</option>`).join('')}</select></div><div id="cbtTopicArea"></div>
       <div class="grid-2"><div class="form-group"><label for="cbtCount">Number of Questions</label><select id="cbtCount">${[5,10,20,30,40,50,60].map(n=>`<option value="${n}" ${n===30?'selected':''}>${n} Questions</option>`).join('')}</select></div><div class="form-group"><label for="cbtDuration">Time Allowed</label><select id="cbtDuration"><option value="10" selected>10 minutes</option><option value="20">20 minutes</option><option value="30">30 minutes</option><option value="45">45 minutes</option><option value="60">1 hour</option><option value="90">1 hour 30 minutes</option></select></div></div><button class="btn btn-primary" onclick="cbtStart()">Start Examination →</button></div>
       ${renderClassroomStudentExams()}
-      <div class="card"><h2>📊 Weekly performance</h2><p class="muted">Individual CBT scores remain confidential until the admin publishes the weekly report.</p>${state.weeklyLeaderboardPublished?`<button class="btn btn-primary" onclick="state.viewingClassroomLeaderboard=null;setView('student-leaderboard')">View published leaderboard &amp; my report →</button>`:`<div class="lb lb-tip"><p>🔒 Your weekly scores and ranking will be revealed when the admin publishes the results.</p></div>`}</div>
+      <div class="card"><h2>📊 Weekly performance</h2><p class="muted">Individual CBT scores remain confidential until the admin publishes the weekly report.</p>${myWeeklyLb()?`<button class="btn btn-primary" onclick="state.viewingClassroomLeaderboard=null;setView('student-leaderboard')">View published leaderboard &amp; my report →</button>`:`<div class="lb lb-tip"><p>🔒 Your weekly scores and ranking will be revealed when the admin publishes the results.</p></div>`}</div>
       ${results.length?`<div class="card"><h2>Previous CBT Examinations</h2><p class="muted">Your three most recent examinations are shown here. Older examinations remain available under View All.</p>${(cbtHistoryShowAll?results.slice().reverse():results.slice().slice(-3).reverse()).map(r=>`<div class="cbt-history-item"><div><b>${escapeHtml(r.subjectName)}</b><div class="muted">${escapeHtml(r.dateLabel||'')} · ${r.total} questions · ${r.correct}/${r.total} (${r.score}%)</div></div><div class="cbt-history-actions"><button class="btn btn-primary btn-sm" onclick="cbtToggleReview('${escapeHtml(r.id)}')">${cbtReviewOpen[r.id]?'Hide corrections':'View corrections'}</button></div></div><div id="cbt-review-${escapeHtml(r.id)}" ${cbtReviewOpen[r.id]?'':'hidden'}>${renderCbtResultCard(r)}</div>`).join('')}${results.length>3?`<button class="btn btn-outline cbt-history-more" onclick="cbtHistoryShowAll=!cbtHistoryShowAll;render()">${cbtHistoryShowAll?'Show latest 3':'View All Previous Examinations ('+results.length+')'}</button>`:''}</div>`:''}`;
     }
 
@@ -4206,13 +4206,34 @@ if (state.sylHome) return dhSyllabusHome();
           ? `<div class="msg-footer">${renderReadReceipt(m)}<button class="link-btn" onclick="startEditMessage('${m.id}')">✎ Edit</button></div>`
           : "";
       return `
-        <div class="msg-bubble ${own ? "msg-own" : "msg-other"} ${m.senderRole === "Admin" ? "from-admin" : "from-student"}">
+        <div class="msg-bubble ${own ? "msg-own" : "msg-other"} ${m.senderRole === "Admin" ? "from-admin" : "from-student"}" ${viewerRole()==="Admin" ? `data-msg="${m.id}"` : ""}>
           <div class="msg-meta">${escapeHtml(m.sender)} · ${escapeHtml(stamp)}</div>
           ${body}
           ${footer}
         </div>
       `;
     }
+
+    async function deleteChatMessages(id) {
+      const name = state.activePrivateChatStudent;
+      if (state.portal !== 'admin' || !name) return;
+      const ids = (state.privateChats[name] || []).map((m) => m.id).filter((x) => !id || x === id);
+      if (!ids.length) return;
+      if (!await askConfirm({ title: id ? 'Delete this message?' : 'Clear all chat?', body: `${id ? 'It' : 'Every message with ' + name} will be removed for you and the student. This cannot be undone.`, label: id ? 'Delete' : 'Clear chat' })) return;
+      try { await window.cloud.deleteChat(name, ids); } catch (e) { console.error(e); return showToast('Could not delete. Check your connection and try again.'); }
+      state.privateChats[name] = (state.privateChats[name] || []).filter((m) => !ids.includes(m.id));
+      saveState(); render(); showToast(id ? 'Message deleted.' : 'Chat cleared.');
+    }
+    // Long-press (or right-click) a message to delete it.
+    (() => {
+      let timer, last = 0;
+      const open = (el) => { if (Date.now() - last < 1000) return; last = Date.now(); deleteChatMessages(el.dataset.msg); };
+      const stop = () => clearTimeout(timer);
+      document.addEventListener('touchstart', (e) => { const el = e.target.closest?.('[data-msg]'); stop(); if (el && !e.target.closest('button,a,textarea')) timer = setTimeout(() => open(el), 550); }, { passive: true });
+      ['touchend', 'touchmove', 'touchcancel'].forEach((n) => document.addEventListener(n, stop, { passive: true }));
+      document.addEventListener('contextmenu', (e) => { const el = e.target.closest?.('[data-msg]'); if (el) { e.preventDefault(); stop(); open(el); } });
+      document.head.insertAdjacentHTML('beforeend', '<style>[data-msg]{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}</style>');
+    })();
 
     function findOwnMessage(id) {
       const name = viewerThreadName();
@@ -4376,7 +4397,7 @@ ${unread ? `<span class="dh-count">${unread}</span>` : ""}
 .join("");
 
 const bubbles = messages.length
-        ? messages.map(renderChatBubble).join("")
+        ? `<details style="position:sticky;top:0;z-index:5;align-self:flex-end;text-align:right"><summary aria-label="Chat options" style="list-style:none;cursor:pointer;font-size:24px;padding:2px 14px">⋮</summary><button class="btn btn-danger btn-sm" onclick="deleteChatMessages()">Clear all chat</button></details>` + messages.map(renderChatBubble).join("")
         : `<p class="muted">No private messages with ${escapeHtml(selectedStudent)} yet.</p>`;
 
       if (!selectedStudent) return `
@@ -4494,9 +4515,16 @@ function selectAdminPrivateStudent(studentName) {
 
     // WEEKLY LEADERBOARD: scores stay hidden until admin publishes a weekly snapshot.
     function weekBounds(ts=Date.now()) { const d=new Date(ts); const day=(d.getDay()+6)%7; const start=new Date(d); start.setHours(0,0,0,0); start.setDate(d.getDate()-day); const end=new Date(start); end.setDate(start.getDate()+7); return {start:start.getTime(),end:end.getTime(),label:start.toLocaleDateString()+' – '+new Date(end.getTime()-1).toLocaleDateString()}; }
+    function ymd(t){const d=new Date(t);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
+    const lbSel={from:'',to:'',off:new Set()};
+    function lbRange(){const w=weekBounds();const from=lbSel.from||ymd(w.start),to=lbSel.to||ymd(Date.now());const start=new Date(from+'T00:00:00'),end=new Date(to+'T00:00:00');end.setDate(end.getDate()+1);const f={day:'numeric',month:'short',year:'numeric'};return {from,to,start:start.getTime(),end:end.getTime(),label:start.toLocaleDateString('en-GB',f)+' to '+new Date(to+'T00:00:00').toLocaleDateString('en-GB',f)};}
+    function setLbDate(k,v){lbSel[k]=v;render();}
+    function toggleLbStudent(i,on){const n=state.registeredStudents[i].name;on?lbSel.off.delete(n):lbSel.off.add(n);render();}
+    function setLbAll(on){lbSel.off=new Set(on?[]:state.registeredStudents.map(s=>s.name));render();}
+    function myWeeklyLb(){const p=state.weeklyLeaderboardPublished,me=state.currentStudent?.name,ok=x=>x&&(state.portal==='admin'||!x.audience||x.audience.includes(me));return ok(p)?p:(state.publishedLeaderboards||[]).find(ok)||null;}
     function weeklyRows() {
-      const w=weekBounds(); const rows=[];
-      for(const st of state.registeredStudents||[]) { const rs=(state.studentCbtResults?.[st.name]||[]).filter(r=>(r.ts||0)>=w.start&&(r.ts||0)<w.end); if(!rs.length) continue;
+      const w=lbRange(); const rows=[];
+      for(const st of (state.registeredStudents||[]).filter(s=>!lbSel.off.has(s.name))) { const rs=(state.studentCbtResults?.[st.name]||[]).filter(r=>(r.ts||0)>=w.start&&(r.ts||0)<w.end); if(!rs.length) continue;
         const total=rs.reduce((a,r)=>a+(r.answers||[]).filter(a=>a.chosenIndex!==null).length,0), correct=rs.reduce((a,r)=>a+(r.correct||0),0);
         const subjects=[...new Set(rs.map(r=>r.subjectName))]; const subtopics=new Set();
         rs.forEach(r=>(r.answers||[]).forEach(a=>{const q=findQuestion(a.questionId);if(q){for(const su of state.subjects)for(const tp of su.topics)for(const sb of tp.subtopics)if(sb.questions.some(x=>x.id===q.id))subtopics.add(sb.title);}}));
@@ -4803,20 +4831,21 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
       </div>`;
     }
     function renderWeeklyAdminPanel(){
-      const w=weekBounds(), rows=weeklyRows(), pubs=(state.publishedLeaderboards||[]).slice().sort((a,b)=>(b.publishedAt||0)-(a.publishedAt||0));
-      return `<div class="card"><div class="qa-top"><div><h2>🏆 Weekly Leaderboard</h2><p class="muted">Week: ${escapeHtml(w.label)} · Scores remain private until published.</p></div><span class="badge">${rows.length} participants</span></div><p class="muted">Ranking uses average accuracy (65%), completion of up to four subjects (20%), question volume (10%) and topic coverage (5%).</p><div class="btn-row mt-1"><button class="btn btn-admin" onclick="publishWeeklyLeaderboard()">Publish this week's results &amp; explanations</button></div></div>
+      const w=lbRange(), rows=weeklyRows(), pubs=(state.publishedLeaderboards||[]).slice().sort((a,b)=>(b.publishedAt||0)-(a.publishedAt||0));
+      return `<div class="card"><div class="qa-top"><div><h2>🏆 Weekly Leaderboard</h2><p class="muted">${escapeHtml(w.label)}. Scores remain private until published.</p></div><span class="badge">${rows.length} participants</span></div><p class="muted">Ranking uses average accuracy (65%), completion of up to four subjects (20%), question volume (10%) and topic coverage (5%).</p><div class="btn-row mt-1"><label>From <input type="date" value="${w.from}" max="${w.to}" onchange="setLbDate('from',this.value)"></label><label>To <input type="date" value="${w.to}" min="${w.from}" onchange="setLbDate('to',this.value)"></label></div><div class="btn-row mt-1"><button class="btn btn-outline btn-sm" onclick="setLbAll(true)">Select all</button><button class="btn btn-outline btn-sm" onclick="setLbAll(false)">Clear</button></div><div style="max-height:220px;overflow:auto">${(state.registeredStudents||[]).map((s,i)=>`<label style="display:flex;gap:10px;align-items:center;padding:8px 0"><input type="checkbox" style="width:20px;height:20px;flex:none" ${lbSel.off.has(s.name)?'':'checked'} onchange="toggleLbStudent(${i},this.checked)">${escapeHtml(s.name)}</label>`).join('')}</div><div class="btn-row mt-1"><button class="btn btn-admin" onclick="publishWeeklyLeaderboard()">Publish leaderboard for ${rows.length} student(s)</button></div></div>
       <div class="card"><div class="qa-top"><h3>📚 All Published Leaderboards</h3><span class="badge">${pubs.length} published</span></div>${pubs.length?pubs.map(p=>`<div class="note-item"><div class="qa-top"><div><b>${escapeHtml(p.weekLabel||'Weekly results')}</b><p class="muted">Published ${escapeHtml(p.publishedLabel||'')} · ${(p.rows||[]).length} students</p></div><span class="badge">${p.id===state.adminSelectedLb?.id?'Selected':'Published'}</span></div><div class="btn-row"><button class="btn btn-outline btn-sm" onclick="viewPublishedLeaderboard('${p.id}')">View details</button><button class="btn btn-danger btn-sm" onclick="deletePublishedLeaderboard('${p.id}')">Delete</button></div></div>`).join(''):'<p class="muted">No leaderboard has been published yet.</p>'}</div><div class="card"><h3>🗑 Deleted Leaderboards</h3>${(state.deletedLeaderboards||[]).length?(state.deletedLeaderboards||[]).map(p=>`<div class="note-item"><b>${escapeHtml(p.weekLabel||'Weekly results')}</b><p class="muted">Deleted ${escapeHtml(p.deletedLabel||'')} · ${(p.rows||[]).length} students</p><div class="btn-row"><button class="btn btn-outline btn-sm" onclick="viewDeletedLeaderboard('${p.id}')">View details</button><button class="btn btn-primary btn-sm" onclick="restoreDeletedLeaderboard('${p.id}')">Restore</button><button class="btn btn-danger btn-sm" onclick="permanentlyDeleteLeaderboard('${p.id}')">Delete permanently</button></div></div>`).join(''):'<p class="muted">No deleted leaderboards.</p>'}</div>${state.adminViewingLeaderboard&&state.adminSelectedLb?`<div class="card"><div class="qa-top"><h3>📋 Selected leaderboard details</h3><button class="btn btn-outline btn-sm" onclick="state.adminViewingLeaderboard=false;render()">Close</button></div><p class="muted">${escapeHtml(state.adminSelectedLb.weekLabel||'')} · ${escapeHtml(state.adminSelectedLb.publishedLabel||'')}</p><div class="hist-scroll"><table style="width:100%;border-collapse:collapse"><thead><tr><th>Rank</th><th align="left">Student</th><th>Score</th><th>Accuracy</th><th>Questions</th></tr></thead><tbody>${(state.adminSelectedLb.rows||[]).map(r=>`<tr><td>${r.rank}</td><td>${escapeHtml(r.name)}</td><td>${r.score}</td><td>${r.avg}%</td><td>${r.total}</td></tr>`).join('')}</tbody></table></div></div>`:''}`;
     }
+    Object.assign(window,{setLbDate,toggleLbStudent,setLbAll,deleteChatMessages});
     async function publishWeeklyLeaderboard(){
-      if(state.portal!=='admin')return;const w=weekBounds(),rows=weeklyRows();
-      if(!rows.length)return showToast('There are no CBT submissions for this week yet.');
+      if(state.portal!=='admin')return;const w=lbRange(),rows=weeklyRows(),audience=state.registeredStudents.map(s=>s.name).filter(n=>!lbSel.off.has(n));
+      if(!rows.length)return showToast('The selected students have no CBT submissions in these dates.');
       if(!await askConfirm({title:'Publish leaderboard?',body:`Publish the weekly leaderboard for ${rows.length} student(s)? Their scores and personalised reports will become visible to them.`,label:'Publish',danger:false}))return;
       const reports={};rows.forEach(r=>{const tests=(state.studentCbtResults?.[r.name]||[]).filter(x=>(x.ts||0)>=w.start&&(x.ts||0)<w.end);reports[r.name]={...r,tests:tests.map(t=>({id:t.id,subjectName:t.subjectName,score:t.score,correct:t.correct,total:t.total,answers:t.answers||[]}))};});
-      const pub={id:'lb-'+w.start+'-'+Date.now(),weekStart:w.start,weekEnd:w.end,weekLabel:w.label,publishedAt:Date.now(),publishedLabel:new Date().toLocaleString(),rows,reports};
+      const pub={id:'lb-'+w.start+'-'+Date.now(),weekStart:w.start,weekEnd:w.end,weekLabel:w.label,publishedAt:Date.now(),publishedLabel:new Date().toLocaleString(),rows,reports,audience};
       try{await window.cloud.putLeaderboard('weekly',pub,'published');}catch(e){console.error(e);return showToast('Could not publish the leaderboard: '+dhErr(e));}
       state.publishedLeaderboards=[pub,...(state.publishedLeaderboards||[]).filter(x=>x.id!==pub.id)];
       state.weeklyLeaderboardPublished=pub;
-      for(const r of state.registeredStudents)dhNotify(r.name,{kind:'commend',title:'🏆 Weekly CBT leaderboard published',text:`The weekly results for ${w.label} are now available. Tap to view your personalised report and class ranking.`,target:{view:'student-leaderboard'}});
+      for(const r of state.registeredStudents.filter(s=>audience.includes(s.name)))dhNotify(r.name,{kind:'commend',title:'🏆 Weekly CBT leaderboard published',text:`The weekly results for ${w.label} are now available. Tap to view your personalised report and class ranking.`,target:{view:'student-leaderboard'}});
       saveState();window.cloud?.schedulePush?.();render();showToast('Weekly leaderboard published and students notified.');
     }
     function viewPublishedLeaderboard(id){const p=(state.publishedLeaderboards||[]).find(x=>x.id===id);if(!p)return;state.adminSelectedLb=p;state.adminViewingLeaderboard=true;saveState();render();showToast('Selected leaderboard details are shown below the published list.');}
@@ -4851,9 +4880,9 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
       dhBg(window.cloud.removeLeaderboards([id]),'finish deleting the leaderboard');
     }
     function deleteWeeklyLeaderboard(){const p=state.weeklyLeaderboardPublished;if(p)deletePublishedLeaderboard(p.id);}
-    function renderWeeklyLeaderboard(){const p=state.viewingClassroomLeaderboard||state.weeklyLeaderboardPublished;if(!p)return `<div class="card"><h2>Weekly leaderboard</h2><p class="muted">The admin has not published this week's results yet.</p></div>`;const me=state.currentStudent?.name;const mine=p.reports?.[me];return `<div class="breadcrumb"><span class="crumb-link" onclick="setView('student-cbt')">CBT Centre</span><span>/</span><span>Weekly leaderboard</span></div><div class="card" id="weeklyLeaderboardCard"><div class="qa-top"><div><span class="badge">DESTINY HELPER · ${p.type==='classroom'?'CLASSROOM EXAM':'WEEKLY REPORT'}</span><h1>🏆 ${p.type==='classroom'?'Classroom CBT Leaderboard':'Weekly Leaderboard'}</h1><p class="muted">${escapeHtml(p.weekLabel)} · Published ${escapeHtml(p.publishedLabel)}</p></div><button class="btn btn-primary" onclick="saveLeaderboardImage()">⬇ Save as image</button></div><div class="hist-scroll"><table style="width:100%;border-collapse:collapse"><thead><tr><th align="left">Rank</th><th align="left">Student</th><th>Score</th><th>Subject scores</th><th>Percentage</th><th>Questions</th></tr></thead><tbody>${p.rows.map(r=>`<tr style="border-top:1px solid var(--border);background:${r.name===me?'#eff6ff':'transparent'}"><td style="padding:10px">${r.rank===1?'🥇':r.rank===2?'🥈':r.rank===3?'🥉':r.rank}</td><td>${escapeHtml(r.name)} ${r.name===me?'(You)':''}</td><td align="center"><b>${r.score}</b></td><td align="left">${(r.subjectBreakdown||[]).map(x=>`${escapeHtml(x.subjectName)}: ${x.score}%`).join('<br>')}</td><td align="center">${r.avg}%</td><td align="center">${r.total}</td></tr>`).join('')}</tbody></table></div></div>${mine?`<div class="card"><h2>📘 ${p.type==='classroom'?'Your Classroom Exam Result':'Your Personal Weekly Report'}</h2><div class="stat-grid"><div class="stat-box"><div class="stat-val">#${mine.rank}</div><div class="stat-lbl">Class rank</div></div><div class="stat-box"><div class="stat-val">${mine.avg}%</div><div class="stat-lbl">Average accuracy</div></div><div class="stat-box"><div class="stat-val">${mine.subjectCount}</div><div class="stat-lbl">Subjects completed</div></div><div class="stat-box"><div class="stat-val">${mine.total}</div><div class="stat-lbl">Questions attempted</div></div></div><h3 class="mt-2">Subjects and scores</h3>${mine.tests.map(t=>`<div class="note-item"><b>${escapeHtml(t.subjectName)} — ${t.score}%</b><p>${t.correct}/${(t.answers||[]).filter(a=>a.chosenIndex!==null).length} attempted answers correct · ${t.total} questions in test</p><details><summary>Review questions and explanations</summary>${t.answers.map((a,i)=>`<p class="mt-1"><b>${i+1}. ${escapeHtml(a.question||'')}</b><br><span class="muted">${(findQuestion(a.questionId) ? buildDetailedQuestionExplanation(findQuestion(a.questionId)) : buildDetailedQuestionExplanation({prompt:a.question,options:a.options||[],correctIndex:a.correctIndex,explanation:a.explanation||''}))}</span></p>`).join('')}</details></div>`).join('')}<h3 class="mt-2">Topics covered</h3><p>${mine.subtopics.map(escapeHtml).join(' · ')||'No topic metadata available.'}</p></div>`:'<div class="card"><p class="muted">Your personal report is not available in this published snapshot.</p></div>'}`;}
+    function renderWeeklyLeaderboard(){const p=state.viewingClassroomLeaderboard||myWeeklyLb();if(!p)return `<div class="card"><h2>Weekly leaderboard</h2><p class="muted">The admin has not published this week's results yet.</p></div>`;const me=state.currentStudent?.name;const mine=p.reports?.[me];return `<div class="breadcrumb"><span class="crumb-link" onclick="setView('student-cbt')">CBT Centre</span><span>/</span><span>Weekly leaderboard</span></div><div class="card" id="weeklyLeaderboardCard"><div class="qa-top"><div><span class="badge">DESTINY HELPER · ${p.type==='classroom'?'CLASSROOM EXAM':'WEEKLY REPORT'}</span><h1>🏆 ${p.type==='classroom'?'Classroom CBT Leaderboard':'Weekly Leaderboard'}</h1><p class="muted">${escapeHtml(p.weekLabel)} · Published ${escapeHtml(p.publishedLabel)}</p></div><button class="btn btn-primary" onclick="saveLeaderboardImage()">⬇ Save as image</button></div><div class="hist-scroll"><table style="width:100%;border-collapse:collapse"><thead><tr><th align="left">Rank</th><th align="left">Student</th><th>Score</th><th>Subject scores</th><th>Percentage</th><th>Questions</th></tr></thead><tbody>${p.rows.map(r=>`<tr style="border-top:1px solid var(--border);background:${r.name===me?'#eff6ff':'transparent'}"><td style="padding:10px">${r.rank===1?'🥇':r.rank===2?'🥈':r.rank===3?'🥉':r.rank}</td><td>${escapeHtml(r.name)} ${r.name===me?'(You)':''}</td><td align="center"><b>${r.score}</b></td><td align="left">${(r.subjectBreakdown||[]).map(x=>`${escapeHtml(x.subjectName)}: ${x.score}%`).join('<br>')}</td><td align="center">${r.avg}%</td><td align="center">${r.total}</td></tr>`).join('')}</tbody></table></div></div>${mine?`<div class="card"><h2>📘 ${p.type==='classroom'?'Your Classroom Exam Result':'Your Personal Weekly Report'}</h2><div class="stat-grid"><div class="stat-box"><div class="stat-val">#${mine.rank}</div><div class="stat-lbl">Class rank</div></div><div class="stat-box"><div class="stat-val">${mine.avg}%</div><div class="stat-lbl">Average accuracy</div></div><div class="stat-box"><div class="stat-val">${mine.subjectCount}</div><div class="stat-lbl">Subjects completed</div></div><div class="stat-box"><div class="stat-val">${mine.total}</div><div class="stat-lbl">Questions attempted</div></div></div><h3 class="mt-2">Subjects and scores</h3>${mine.tests.map(t=>`<div class="note-item"><b>${escapeHtml(t.subjectName)} — ${t.score}%</b><p>${t.correct}/${(t.answers||[]).filter(a=>a.chosenIndex!==null).length} attempted answers correct · ${t.total} questions in test</p><details><summary>Review questions and explanations</summary>${t.answers.map((a,i)=>`<p class="mt-1"><b>${i+1}. ${escapeHtml(a.question||'')}</b><br><span class="muted">${(findQuestion(a.questionId) ? buildDetailedQuestionExplanation(findQuestion(a.questionId)) : buildDetailedQuestionExplanation({prompt:a.question,options:a.options||[],correctIndex:a.correctIndex,explanation:a.explanation||''}))}</span></p>`).join('')}</details></div>`).join('')}<h3 class="mt-2">Topics covered</h3><p>${mine.subtopics.map(escapeHtml).join(' · ')||'No topic metadata available.'}</p></div>`:'<div class="card"><p class="muted">Your personal report is not available in this published snapshot.</p></div>'}`;}
     function saveLeaderboardImage(){
-      const p=state.viewingClassroomLeaderboard||state.weeklyLeaderboardPublished;if(!p)return;const rows=p.rows;
+      const p=state.viewingClassroomLeaderboard||myWeeklyLb();if(!p)return;const rows=p.rows;
       const rowH=96, c=document.createElement('canvas');c.width=1500;c.height=Math.max(560,300+rows.length*rowH);
       const x=c.getContext('2d');x.fillStyle='#f3f6ff';x.fillRect(0,0,c.width,c.height);
       x.fillStyle='#173ea5';x.fillRect(0,0,c.width,180);x.fillStyle='#fff';x.font='bold 48px Arial';x.fillText('DESTINY HELPER',55,70);x.font='bold 38px Arial';x.fillText(p.type==='classroom'?'CLASSROOM CBT LEADERBOARD':'WEEKLY CBT LEADERBOARD',55,130);
@@ -7037,6 +7066,10 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
       await authSoft();
       if (!db || lastAuthError) throw (lastAuthError || new Error('The cloud database is not connected.'));
       await setDoc(doc(db,'adminData','publishedLeaderboards'), { questionImports:clean(active||[]), deletedQuestionImports:clean(deleted||[]), questionImportsUpdatedAt:Date.now() }, { merge:true });
+    },
+    async deleteChat(name, ids) {
+      await authSoft();
+      for (const id of ids) { await deleteDoc(doc(db, 'students', slug(name), 'chat', id)); delete synced.chat[slug(name) + '/' + id]; }
     },
     async deleteAllUploadedQuestions() {
       await authSoft();
