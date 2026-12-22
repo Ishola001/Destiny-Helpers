@@ -1651,11 +1651,24 @@
     // Do it once, shortly after the last change, instead of on every tap. It is also flushed
     // when the page is hidden or closed.
     let __saveTimer = null;
+    // A separate copy of the questions, so they are there as soon as the app opens.
+    function questionCopy(mode, run) {
+      try {
+        const open = indexedDB.open('dh-questions', 1);
+        open.onupgradeneeded = () => open.result.createObjectStore('kv');
+        open.onsuccess = () => { const tx = open.result.transaction('kv', mode), req = run(tx.objectStore('kv')); tx.oncomplete = () => { open.result.close(); if (req.onDone) req.onDone(req.result); }; };
+        return true;
+      } catch (e) { return false; }
+    }
+    let __copied = null;
     function saveStateNow() {
       clearTimeout(__saveTimer); __saveTimer = null;
+      const list = state.customQuestions || [], mark = list.length + ':' + (state.questionImports || []).length;
+      if (list.length && mark !== __copied) { __copied = mark; questionCopy('readwrite', (s) => s.put(list, 'all')); }
       try {
-        const { subjects, customQuestions, ...persist } = state;
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(persist));
+        const { subjects, ...persist } = state;
+        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(persist)); }
+        catch (full) { delete persist.customQuestions; localStorage.setItem(STORAGE_KEY, JSON.stringify(persist)); }
       } catch (e) { console.warn('Could not save on this device', e); }
     }
     function saveState() {
@@ -1664,6 +1677,17 @@
       if (!window.__applyingRemote && window.cloud) window.cloud.schedulePush();
     }
     window.addEventListener('pagehide', saveStateNow);
+    window.addEventListener('load', () => {
+      if (state.portal === 'admin' || (state.customQuestions || []).length) return;
+      questionCopy('readonly', (s) => {
+        const req = s.get('all');
+        req.onDone = (list) => {
+          if (!list || !list.length || state.customQuestions.length) return;
+          state.customQuestions = list; state.subjects = buildSubjects(list); QINDEX = null; render();
+        };
+        return req;
+      });
+    });
     window.addEventListener('beforeunload', saveStateNow);
 
     async function hashPin(name, pin) {
@@ -6273,6 +6297,7 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
   const dhKey = (t) => JSON.stringify([t.type, t.type === 'group' ? t.cg : t.path, t.constraints || []]);
   function dhStore(mode, run) {
     return new Promise((resolve) => {
+      setTimeout(() => resolve(null), 4000);
       try {
         const open = indexedDB.open('dh-cache', 1);
         open.onupgradeneeded = () => open.result.createObjectStore('kv');
@@ -6305,6 +6330,10 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
     return out;
   }
   async function dhFetchCached(t, have) {
+    try { return await dhFetchSaved(t, have); }
+    catch (e) { console.warn('Saved copy failed, downloading in full', e); return dhFetchRows(t); }
+  }
+  async function dhFetchSaved(t, have) {
     const saved = have.length ? have : (await dhStore('readonly', (s) => s.get(dhKey(t)))) || [];
     const keep = async (rows) => { await dhSave(t, rows); return rows; };
     if (!saved.length) return keep(await dhFetchRows(t));
@@ -6401,6 +6430,12 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
       return null;
     };
     const load = async () => {
+      // Show the questions already saved on this phone at once, then check for updates.
+      if (t.path === 'questions' && !L.map.size) {
+        const saved = (await dhStore('readonly', (s) => s.get(dhKey(t)))) || [];
+        const first = saved.map((r) => apply('UPSERT', r)).filter(Boolean);
+        if (first.length) emit(first);
+      }
       const rows = await dhFetchCached(t, [...L.map.values()]), seen = new Set(), changes = [];
       rows.forEach((r) => { seen.add(r.path); const ch = apply('UPSERT', r); if (ch) changes.push(ch); });
       [...L.map.keys()].forEach((k) => { if (!seen.has(k)) { const had = L.map.get(k); L.map.delete(k); changes.push({ type: 'removed', doc: dhSnap(had) }); } });
