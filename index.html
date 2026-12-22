@@ -2646,6 +2646,8 @@ if (nextView === 'student-questions' && state.view !== 'student-questions') wind
 
 
     function render() {
+      const old = document.querySelector(".chat-messages");
+      window.__dhChatPrev = old ? { key: old.dataset.key, top: old.scrollTop, bottom: old.scrollHeight - old.scrollTop - old.clientHeight < 80 } : null;
       renderCore();
       afterRender();
       restoreCbtCalculator();
@@ -2657,7 +2659,12 @@ if (nextView === 'student-questions' && state.view !== 'student-questions') wind
       const edit = document.getElementById("editMsgInput");
       if (edit) autoGrow(edit);
       // Only auto-scroll chat when the user was already at its bottom.
-      if (window.__dhChatWasAtBottom) box.scrollTop = box.scrollHeight;
+      const prev = window.__dhChatPrev;
+      box.dataset.key = state.portal + "|" + (state.activePrivateChatStudent || "");
+      if (!prev || prev.key !== box.dataset.key || prev.bottom || window.__dhChatWasAtBottom) {
+        const down = () => { box.scrollTop = box.scrollHeight; };
+        down(); requestAnimationFrame(down); setTimeout(down, 250);
+      } else box.scrollTop = prev.top;
       window.__dhChatWasAtBottom = false;
       if (window.__dhRestoreComposerFocus) {
         const composer = document.getElementById(window.__dhRestoreComposerFocus);
@@ -6382,33 +6389,69 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
     return dhQuerySnap(map, rows.map((r) => ({ type: 'added', doc: dhSnap(r) })));
   }
 
-  // ---------- realtime ----------
+  // ---------- change checks (low data, replaces Realtime) ----------
+  // Every 45s while the app is open: ask which rows changed, then download only those.
   const dhListeners = new Set();
-  const dhChans = new Map();
-  let dhChanSeq = 0, dhDeleteChan = null;
-  function dhEnsureDeleteChannel() {
-    if (dhDeleteChan) return;
-    dhDeleteChan = supabase.channel('dh-del-' + Math.random().toString(36).slice(2, 7))
-      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: DH_TABLE }, (p) => { if (p.old && p.old.path) dhListeners.forEach((l) => l.onEvent('DELETE', p.old)); })
-      .subscribe((st) => { if (st === 'SUBSCRIBED') dhListeners.forEach((l) => l.resync()); });
+  const DH_POLL_MS = 45000, dhSeen = new Map();
+  let dhSince = null, dhStarting = null, dhPolling = false;
+  function dhStart() {
+    if (!dhStarting) dhStarting = (async () => {
+      try {
+        const { data, error } = await supabase.from(DH_TABLE).select('updated_at').order('updated_at', { ascending: false }).limit(1);
+        if (error) throw error;
+        dhSince = data.length ? data[0].updated_at : '1970-01-01T00:00:00Z';
+      } catch (e) { dhStarting = null; }
+    })();
+    return dhStarting;
   }
-  function dhAttach(filter, L) {
-    let c = dhChans.get(filter);
-    if (!c) {
-      c = { listeners: new Set(), seen: false, late: false };
-      c.ready = new Promise((res) => { c.res = res; });
-      const route = (p) => { if (p.new && p.new.path) c.listeners.forEach((l) => l.onEvent(p.eventType, p.new)); };
-      c.ch = supabase.channel('dh-' + (dhChanSeq++))
-        .on('postgres_changes', { event: 'INSERT', schema: 'public', table: DH_TABLE, filter }, route)
-        .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: DH_TABLE, filter }, route)
-        .subscribe((st) => { if (st === 'SUBSCRIBED') { if (c.seen || c.late) c.listeners.forEach((l) => l.resync()); c.seen = true; c.res(); } });
-      setTimeout(() => { if (!c.seen) { c.late = true; c.res(); } }, 4000);
-      dhChans.set(filter, c);
-    }
-    c.listeners.add(L);
-    return c;
+  function dhScope() {
+    const q = (v) => '"' + String(v).replace(/["\\]/g, '') + '"';
+    const parts = new Set();
+    dhListeners.forEach((l) => {
+      const t = l.target;
+      parts.add(t.type === 'doc' ? 'path.eq.' + q(t.path) : t.type === 'group' ? 'cg.eq.' + q(t.cg) : 'coll.eq.' + q(t.path));
+    });
+    return [...parts].join(',');
   }
-  const dhFilterOf = (t) => (t.type === 'doc' ? 'path=eq.' + t.path : t.type === 'group' ? 'cg=eq.' + t.cg : 'coll=eq.' + t.path);
+  // Instant updates: the saving device sends a tiny signal; others fetch only the changed rows at once.
+  let dhPingChan = null, dhAgain = false;
+  function dhPing() {
+    if (!dhPingChan) dhPingChan = supabase.channel('dh-ping')
+      .on('broadcast', { event: 'changed' }, (m) => {
+        ((m.payload && m.payload.del) || []).forEach((path) => { dhSeen.delete(path); dhListeners.forEach((l) => l.onEvent('DELETE', { path })); });
+        dhPoll();
+      })
+      .subscribe((st) => { if (st === 'SUBSCRIBED') dhPoll(); });
+    return dhPingChan;
+  }
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') dhPoll(); });
+  async function dhPoll() {
+    if (dhPolling) { dhAgain = true; return; }
+    if (!dhListeners.size || !navigator.onLine || document.visibilityState === 'hidden') return;
+    dhPolling = true;
+    try {
+      await dhStart();
+      if (!dhSince) return;
+      // 10s overlap so a slow save is not missed; dhSeen stops repeat downloads.
+      const from = new Date(Math.max(0, Date.parse(dhSince) - 10000)).toISOString();
+      const meta = [], scope = dhScope();
+      for (let i = 0; ; i += 1000) {
+        const { data, error } = await supabase.from(DH_TABLE).select('path,updated_at').gt('updated_at', from).or(scope).order('updated_at').order('path').range(i, i + 999);
+        if (error) throw error;
+        meta.push(...data);
+        if (data.length < 1000) break;
+      }
+      const need = meta.filter((m) => dhSeen.get(m.path) !== m.updated_at).map((m) => m.path);
+      for (let i = 0; i < need.length; i += 50) {
+        const { data, error } = await supabase.from(DH_TABLE).select('path,coll,cg,id,data,updated_at').in('path', need.slice(i, i + 50));
+        if (error) throw error;
+        data.forEach((r) => { dhSeen.set(r.path, r.updated_at); dhListeners.forEach((l) => l.onEvent('UPDATE', r)); });
+      }
+      meta.forEach((m) => { if (Date.parse(m.updated_at) > Date.parse(dhSince)) dhSince = m.updated_at; });
+    } catch (e) { console.warn('change check', e); }
+    finally { dhPolling = false; if (dhAgain) { dhAgain = false; setTimeout(dhPoll, 200); } }
+  }
+  setInterval(dhPoll, DH_POLL_MS);
   const dhResyncAll = () => dhListeners.forEach((l) => l.resync());
   window.addEventListener('online', dhResyncAll);
   let dhHiddenAt = 0; // brief app switches do not re-check everything; reconnects still do
@@ -6458,11 +6501,11 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
         try { const ch = await load(); if (ch.length) emit(ch); } catch (e) { console.warn('resync', e); }
       }, 1500);
     };
+    L.target = t;
     dhListeners.add(L);
-    const chan = dhAttach(dhFilterOf(t), L);
-    dhEnsureDeleteChannel();
+    dhPing();
     (async () => {
-      await chan.ready;
+      await dhStart();
       let delay = 1500;
       for (;;) {
         if (L.dead) return;
@@ -6476,7 +6519,7 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
         }
       }
     })();
-    return () => { L.dead = true; dhListeners.delete(L); chan.listeners.delete(L); };
+    return () => { L.dead = true; dhListeners.delete(L); };
   }
 
   // ---------- writes ----------
@@ -6498,6 +6541,7 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
     try {
       const { error } = await supabase.rpc('dh_apply', { ops });
       if (error) throw dhErrOf(error);
+      Promise.resolve(dhPing().send({ type: 'broadcast', event: 'changed', payload: { del: ops.filter((o) => o.op === 'delete').map((o) => o.path).slice(0, 200) } })).catch(() => {});
     } finally { ops.forEach((o) => dhDoneWrite(o.path)); }
   }
   const setDoc = (ref, data, opts) => dhApply([dhOp(opts && opts.merge ? 'merge' : 'set', ref, data)]);
@@ -6658,14 +6702,14 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
       if (role === "student" && r.name !== me) continue;
       const id = slug(r.name);
       d.groups[id + "|profile"] = { id, field: "profile", val: profVal(r) };
-      d.groups[id + "|attempts"] = { id, field: "attempts", val: s.studentAttempts[r.name] || {}, throttle: 60000 };
+      d.groups[id + "|attempts"] = { id, field: "attempts", val: s.studentAttempts[r.name] || {}, throttle: 300000 };
       d.groups[id + "|cbtResults"] = { id, field: "cbtResults", val: s.studentCbtResults?.[r.name] || [] };
       const forMe = (x) => x && (!x.audience || x.audience.includes(r.name));
       const published = forMe(s.weeklyLeaderboardPublished) ? s.weeklyLeaderboardPublished : (s.publishedLeaderboards || []).find(forMe) || null;
       const studentSnapshot = published ? { ...published, reports: published.reports?.[r.name] ? { [r.name]: published.reports[r.name] } : {} } : null;
       if (role === "admin") d.groups[id + "|weeklyLeaderboard"] = { id, field: "weeklyLeaderboard", val: studentSnapshot };
       d.groups[id + "|notes"] = { id, field: "notes", val: s.studentNotes[r.name] || [] };
-      d.groups[id + "|secs"] = { id, field: "studySeconds", val: r.studySeconds || 0, throttle: 300000 };
+      d.groups[id + "|secs"] = { id, field: "studySeconds", val: r.studySeconds || 0, throttle: 900000 };
     }
     for (const [name, msgs] of Object.entries(s.privateChats || {})) {
       if (role === "student" && name !== me) continue;
@@ -6674,7 +6718,7 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
     for (const n of s.notifications || []) {
       if (role === 'admin' || n.to === me || n.to === 'Admin') d.notifs[n.id] = n;
     }
-    for (const p of s.qaPosts || []) d.qa[p.id] = p;
+    for (const p of s.qaPosts || []) if (!(s.deletedQaIds || []).includes(p.id)) d.qa[p.id] = p;
     for (const q of s.customQuestions || []) if (q.question && q.question.id) d.questions[q.question.id] = q;
     return d;
   }
@@ -6699,6 +6743,7 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
     return setDoc(ref, { [g.field]: clean(g.val) }, { merge: true });
   }
 
+  let qaLoaded = false;
   async function pushInternal(force) {
     if (!db || !role) return;
     // Do not write an incomplete local student list while the initial server snapshot is loading.
@@ -6727,6 +6772,7 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
     // Student deletion is performed only by the explicit admin soft-delete workflow.
     const sets = [["chat", (k) => doc(db, "students", ...k.split("/").slice(0, 1), "chat", k.split("/")[1])], ["notifs", (k) => doc(db, "notifs", k)], ["qa", (k) => doc(db, "qa", k)], ["questions", (k) => doc(db, "questions", k)]];
     for (const [name, refOf] of sets) {
+      if (name === 'qa' && !qaLoaded) continue; // never upload old copies before the server list arrives
       for (const [k, v] of Object.entries(d[name])) {
         const j = sjm(v);
         if (synced[name][k] === j) continue;
@@ -6937,7 +6983,7 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
     // Send waiting study time and attempts before logout. updateDoc never recreates a deleted student.
     deferred.forEach((g, k) => { const j = sjm(g.val); if (synced.groups[k] !== j) { synced.groups[k] = j; updateDoc(doc(db, "students", g.id), { [g.field]: clean(g.val) }).catch(() => { delete synced.groups[k]; }); } });
     deferred.clear(); deferTimers.forEach(clearTimeout); deferTimers.clear();
-    startToken++; unsubs.forEach((u) => { try { u(); } catch {} }); unsubs = []; role = null; me = null; adminStudentsLoaded = false; adminStudentsSnapshotReady = false; deletedSnapshotReady = false; }
+    qaLoaded = false; startToken++; unsubs.forEach((u) => { try { u(); } catch {} }); unsubs = []; role = null; me = null; adminStudentsLoaded = false; adminStudentsSnapshotReady = false; deletedSnapshotReady = false; }
 
   function start(r, name) {
     if (!db) return;
@@ -7013,7 +7059,13 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
       listen(query(collection(db, "classroomExams"), where("assignedStudentNames", "array-contains", name)), snap => { App.st().classroomExams = snap.docs.map(d => ({ id:d.id, ...d.data() })); try { window.dhSyncClassroomNotifs && window.dhSyncClassroomNotifs(); } catch (e) { console.warn(e); } persistLocalSoon(); });
       listen(query(collection(db, "classroomSubmissions"), where("studentName", "==", name)), snap => { App.st().classroomSubmissions = (window.dhOverlaySubmittedClassroom || (x => x))(snap.docs.map(d => ({ id:d.id, ...d.data() }))); try { window.dhSyncClassroomNotifs && window.dhSyncClassroomNotifs(); } catch (e) { console.warn(e); } persistLocalSoon(); });
     }
-    listen(collection(db, "qa"), flat("qa"), { dataOnly: true });
+    listen(collection(db, "deletedPosts"), snap => {
+      const s = App.st(), gone = new Set(snap.docs.map(d => d.id));
+      s.deletedQaIds = [...gone];
+      s.qaPosts = (s.qaPosts || []).filter(p => !gone.has(p.id));
+      gone.forEach(id => delete synced.qa[id]);
+    });
+    listen(collection(db, "qa"), snap => { flat("qa")(snap); if (!qaLoaded) { qaLoaded = true; setTimeout(schedulePush, 0); } });
     listen(collection(db, "questions"), flatQuestions, { dataOnly: true });
     if (r === "admin") listen(doc(db, "adminData", "publishedLeaderboards"), snap => { if (snap.exists()) { const v=snap.data(); migrateLegacyLb('weekly', v.items, 'published'); migrateLegacyLb('weekly', v.deletedItems, 'deleted'); if(Array.isArray(v.questionImports)) App.st().questionImports=v.questionImports; if(Array.isArray(v.deletedQuestionImports)) App.st().deletedQuestionImports=v.deletedQuestionImports; persistLocalSoon(); renderSoon(); } });
     schedulePush();
