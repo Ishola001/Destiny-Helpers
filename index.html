@@ -6234,6 +6234,62 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
     return out.filter((r) => dhTargetMatches(t, r));
   }
 
+  // Data saver: everything read is saved on the phone; later reads download only what changed.
+  const dhKey = (t) => JSON.stringify([t.type, t.type === 'group' ? t.cg : t.path, t.constraints || []]);
+  function dhStore(mode, run) {
+    return new Promise((resolve) => {
+      try {
+        const open = indexedDB.open('dh-cache', 1);
+        open.onupgradeneeded = () => open.result.createObjectStore('kv');
+        open.onerror = () => resolve(null);
+        open.onsuccess = () => {
+          const tx = open.result.transaction('kv', mode), req = run(tx.objectStore('kv'));
+          tx.oncomplete = () => { open.result.close(); resolve(req.result || null); };
+          tx.onabort = () => { open.result.close(); resolve(null); };
+        };
+      } catch (e) { resolve(null); }
+    });
+  }
+  const dhSave = (t, rows) => dhStore('readwrite', (s) => s.put(rows, dhKey(t)));
+  // Lists only ids and dates, then downloads just the new or edited rows.
+  async function dhFetchChanged(t, map) {
+    const meta = [];
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await dhServerFilter(supabase.from(DH_TABLE).select('path,updated_at'), t).order('path').range(from, from + 999);
+      if (error) throw dhErrOf(error);
+      meta.push(...data);
+      if (data.length < 1000) break;
+    }
+    const out = [], need = [];
+    meta.forEach((m) => { const had = map.get(m.path); if (had && had.updated_at === m.updated_at) out.push(had); else need.push(m.path); });
+    for (let i = 0; i < need.length; i += 50) {
+      const { data, error } = await supabase.from(DH_TABLE).select('path,coll,cg,id,data,updated_at').in('path', need.slice(i, i + 50));
+      if (error) throw dhErrOf(error);
+      out.push(...data.filter((r) => dhTargetMatches(t, r)));
+    }
+    return out;
+  }
+  async function dhFetchCached(t, have) {
+    const saved = have.length ? have : (await dhStore('readonly', (s) => s.get(dhKey(t)))) || [];
+    const keep = async (rows) => { await dhSave(t, rows); return rows; };
+    if (!saved.length) return keep(await dhFetchRows(t));
+    const map = new Map(saved.map((r) => [r.path, r]));
+    // The big question bank: ask only for rows newer than the newest saved one, then check the total.
+    if (t.type !== 'doc' && t.type !== 'group' && t.path === 'questions' && !(t.constraints || []).length) {
+      const since = saved.reduce((m, r) => (r.updated_at > m ? r.updated_at : m), '');
+      for (let from = 0; ; from += 1000) {
+        const { data, error } = await dhServerFilter(supabase.from(DH_TABLE).select('path,coll,cg,id,data,updated_at'), t).gt('updated_at', since).order('path').range(from, from + 999);
+        if (error) throw dhErrOf(error);
+        data.forEach((r) => map.set(r.path, r));
+        if (data.length < 1000) break;
+      }
+      const { count, error } = await dhServerFilter(supabase.from(DH_TABLE).select('path', { count: 'exact', head: true }), t);
+      if (error) throw dhErrOf(error);
+      if (count === map.size) return keep([...map.values()]);
+    }
+    return keep(await dhFetchChanged(t, map));
+  }
+
   // Recent local writes: lets the app know a document has just been written by this device.
   const dhPending = new Map();
   const dhMarkWrite = (path) => dhPending.set(path, Date.now() + 1e9);
@@ -6251,13 +6307,12 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
   }
 
   async function getDoc(ref) {
-    const { data, error } = await supabase.from(DH_TABLE).select('path,coll,cg,id,data,updated_at').eq('path', ref.path).maybeSingle();
-    if (error) throw dhErrOf(error);
-    return dhSnap(data || null, ref);
+    const rows = await dhFetchCached(ref, []);
+    return dhSnap(rows[0] || null, ref);
   }
   const getDocFromServer = getDoc;
   async function getDocs(t) {
-    const rows = await dhFetchRows(t);
+    const rows = await dhFetchCached(t, []);
     const map = new Map(rows.map((r) => [r.path, r]));
     return dhQuerySnap(map, rows.map((r) => ({ type: 'added', doc: dhSnap(r) })));
   }
@@ -6310,7 +6365,7 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
       return null;
     };
     const load = async () => {
-      const rows = await dhFetchRows(t), seen = new Set(), changes = [];
+      const rows = await dhFetchCached(t, [...L.map.values()]), seen = new Set(), changes = [];
       rows.forEach((r) => { seen.add(r.path); const ch = apply('UPSERT', r); if (ch) changes.push(ch); });
       [...L.map.keys()].forEach((k) => { if (!seen.has(k)) { const had = L.map.get(k); L.map.delete(k); changes.push({ type: 'removed', doc: dhSnap(had) }); } });
       return changes;
@@ -6319,7 +6374,7 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
       if (L.dead) return;
       if (type !== 'DELETE' && row.data === undefined) { try { const s = await getDoc(dhDocRef(row.path.split('/'))); if (!s.exists()) return; row = { ...row, data: s.data() }; } catch { return; } }
       if (!L.ready) { L.queue.push([type, row]); return; }
-      const ch = apply(type, row); if (ch) emit([ch]);
+      const ch = apply(type, row); if (ch) { emit([ch]); clearTimeout(L.saveTimer); L.saveTimer = setTimeout(() => dhSave(t, [...L.map.values()]), 3000); }
     };
     L.resync = async () => {
       if (!L.ready || L.dead) return;
