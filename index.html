@@ -6411,7 +6411,11 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
   const dhFilterOf = (t) => (t.type === 'doc' ? 'path=eq.' + t.path : t.type === 'group' ? 'cg=eq.' + t.cg : 'coll=eq.' + t.path);
   const dhResyncAll = () => dhListeners.forEach((l) => l.resync());
   window.addEventListener('online', dhResyncAll);
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') dhResyncAll(); });
+  let dhHiddenAt = 0; // brief app switches do not re-check everything; reconnects still do
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') dhHiddenAt = Date.now();
+    else if (Date.now() - dhHiddenAt > 30000) dhResyncAll();
+  });
 
   function onSnapshot(t, a, b, c) {
     const next = typeof a === 'function' ? a : b, err = typeof a === 'function' ? b : c;
@@ -6447,9 +6451,12 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
       if (!L.ready) { L.queue.push([type, row]); return; }
       const ch = apply(type, row); if (ch) { emit([ch]); clearTimeout(L.saveTimer); L.saveTimer = setTimeout(() => dhSave(t, [...L.map.values()]), 3000); }
     };
-    L.resync = async () => {
-      if (!L.ready || L.dead) return;
-      try { const ch = await load(); if (ch.length) emit(ch); } catch (e) { console.warn('resync', e); }
+    L.resync = () => {
+      clearTimeout(L.resyncTimer);
+      L.resyncTimer = setTimeout(async () => {
+        if (!L.ready || L.dead) return;
+        try { const ch = await load(); if (ch.length) emit(ch); } catch (e) { console.warn('resync', e); }
+      }, 1500);
     };
     dhListeners.add(L);
     const chan = dhAttach(dhFilterOf(t), L);
@@ -6533,6 +6540,7 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
     const j = sj(v); sjMemo.set(v, { fp, j }); return j;
   };
   const lbRemoved = new Set();
+  const deferred = new Map(), deferTimers = new Map(); // changes waiting for their next send
   const profVal = (o) => ({ name: o.name, department: o.department, course: o.course, subjects: o.subjects || [], pinHash: o.pinHash || null });
 
   let db = null, role = null, me = null, unsubs = [], pushTimer = null, renderTimer = null, lastSecs = {}, adminStudentsLoaded = false, adminStudentsSnapshotReady = false;
@@ -6650,14 +6658,14 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
       if (role === "student" && r.name !== me) continue;
       const id = slug(r.name);
       d.groups[id + "|profile"] = { id, field: "profile", val: profVal(r) };
-      d.groups[id + "|attempts"] = { id, field: "attempts", val: s.studentAttempts[r.name] || {} };
+      d.groups[id + "|attempts"] = { id, field: "attempts", val: s.studentAttempts[r.name] || {}, throttle: 60000 };
       d.groups[id + "|cbtResults"] = { id, field: "cbtResults", val: s.studentCbtResults?.[r.name] || [] };
       const forMe = (x) => x && (!x.audience || x.audience.includes(r.name));
       const published = forMe(s.weeklyLeaderboardPublished) ? s.weeklyLeaderboardPublished : (s.publishedLeaderboards || []).find(forMe) || null;
       const studentSnapshot = published ? { ...published, reports: published.reports?.[r.name] ? { [r.name]: published.reports[r.name] } : {} } : null;
       if (role === "admin") d.groups[id + "|weeklyLeaderboard"] = { id, field: "weeklyLeaderboard", val: studentSnapshot };
       d.groups[id + "|notes"] = { id, field: "notes", val: s.studentNotes[r.name] || [] };
-      d.groups[id + "|secs"] = { id, field: "studySeconds", val: r.studySeconds || 0, throttle: true };
+      d.groups[id + "|secs"] = { id, field: "studySeconds", val: r.studySeconds || 0, throttle: 300000 };
     }
     for (const [name, msgs] of Object.entries(s.privateChats || {})) {
       if (role === "student" && name !== me) continue;
@@ -6702,7 +6710,15 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
     for (const k of keys) {
       const g = d.groups[k], j = sjm(g.val);
       if (synced.groups[k] === j) continue;
-      if (g.throttle && !force && Date.now() - (lastSecs[k] || 0) < 30000) continue;
+      if (g.throttle && !force) {
+        const wait = g.throttle - (Date.now() - (lastSecs[k] || 0));
+        if (wait > 0) {
+          deferred.set(k, g);
+          if (!deferTimers.has(k)) deferTimers.set(k, setTimeout(() => { deferTimers.delete(k); schedulePush(); }, wait + 50));
+          continue;
+        }
+      }
+      deferred.delete(k);
       if (g.throttle) lastSecs[k] = Date.now();
       synced.groups[k] = j;
       jobs.push(writeGroup(g).catch((e) => { delete synced.groups[k]; fail("student")(e); }));
@@ -6756,7 +6772,7 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
     if (!rec) return;
     s.registeredStudents = s.registeredStudents.filter((r) => r !== rec);
     delete s.studentAttempts[rec.name]; delete s.studentCbtResults?.[rec.name]; delete s.studentNotes[rec.name]; delete s.privateChats[rec.name];
-    ["profile", "attempts", "cbtResults", "notes", "secs", "weeklyLeaderboard"].forEach((f) => delete synced.groups[id + "|" + f]);
+    ["profile", "attempts", "cbtResults", "notes", "secs", "weeklyLeaderboard"].forEach((f) => { delete synced.groups[id + "|" + f]; deferred.delete(id + "|" + f); });
     if (s.selectedStudentForAdmin === rec.name) s.selectedStudentForAdmin = "";
     if (s.activePrivateChatStudent === rec.name) s.activePrivateChatStudent = "";
     if (role === "student" && rec.name === me) App.forceLogout("Your account was removed by your teacher.");
@@ -6917,7 +6933,11 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
     if (changed) { s.customQuestions = [...map.values()]; App.rebuild(); }
   };
 
-  function stop() { startToken++; unsubs.forEach((u) => { try { u(); } catch {} }); unsubs = []; role = null; me = null; adminStudentsLoaded = false; adminStudentsSnapshotReady = false; deletedSnapshotReady = false; }
+  function stop() {
+    // Send waiting study time and attempts before logout. updateDoc never recreates a deleted student.
+    deferred.forEach((g, k) => { const j = sjm(g.val); if (synced.groups[k] !== j) { synced.groups[k] = j; updateDoc(doc(db, "students", g.id), { [g.field]: clean(g.val) }).catch(() => { delete synced.groups[k]; }); } });
+    deferred.clear(); deferTimers.forEach(clearTimeout); deferTimers.clear();
+    startToken++; unsubs.forEach((u) => { try { u(); } catch {} }); unsubs = []; role = null; me = null; adminStudentsLoaded = false; adminStudentsSnapshotReady = false; deletedSnapshotReady = false; }
 
   function start(r, name) {
     if (!db) return;
