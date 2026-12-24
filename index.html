@@ -6466,7 +6466,7 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
   // ---------- change checks (low data, replaces Realtime) ----------
   // Every 45s while the app is open: ask which rows changed, then download only those.
   const dhListeners = new Set();
-  const DH_POLL_MS = 10000, dhSeen = new Map();
+  const DH_POLL_MS = 30000, dhSeen = new Map();
   let dhSince = null, dhStarting = null, dhPolling = false;
   function dhStart() {
     if (!dhStarting) dhStarting = (async () => {
@@ -6493,24 +6493,42 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
     if (!dhPingChan) dhPingChan = supabase.channel('dh-ping')
       .on('broadcast', { event: 'changed' }, (m) => {
         ((m.payload && m.payload.del) || []).forEach((path) => { dhSeen.delete(path); dhListeners.forEach((l) => l.onEvent('DELETE', { path })); });
-        dhPoll();
+        if (m.payload && m.payload.set) dhFetchPinged(m.payload.set); else dhPoll();
       })
       .subscribe((st) => { if (st === 'SUBSCRIBED') dhPoll(); });
     return dhPingChan;
   }
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') dhPoll(); });
-  let dhLiveChan = null;
-  function dhLive() {
-    if (dhLiveChan) return;
-    dhLiveChan = supabase.channel('dh-db')
-      .on('postgres_changes', { event: '*', schema: 'public', table: DH_TABLE }, (p) => {
-        const del = p.eventType === 'DELETE', row = del ? p.old : p.new;
-        if (!row || !row.path) return;
-        if (!del && !row.coll) { dhPoll(); return; }
-        if (del) dhSeen.delete(row.path); else dhSeen.set(row.path, row.updated_at);
-        dhListeners.forEach((l) => l.onEvent(del ? 'DELETE' : 'UPDATE', row));
-      })
-      .subscribe((st) => { if (st === 'SUBSCRIBED') dhPoll(); });
+  // Is a changed row meant for this phone? Unknown details count as yes.
+  function dhWanted(path, info) {
+    const cut = path.lastIndexOf('/'), coll = path.slice(0, cut), cg = coll.slice(coll.lastIndexOf('/') + 1);
+    return [...dhListeners].some((l) => {
+      const t = l.target;
+      if (t.type === 'doc') return t.path === path;
+      if (t.type === 'group' ? t.cg !== cg : t.path !== coll) return false;
+      return (t.constraints || []).every((c) => {
+        const v = info && info[c.field];
+        if (v === undefined || v === null) return true;
+        return c.op === '==' ? v === c.value : c.op === 'array-contains' ? (Array.isArray(v) && v.includes(c.value)) : true;
+      });
+    });
+  }
+  const dhInfo = (d) => ({ to: d && d.to, studentName: d && d.studentName, assignedStudentNames: d && d.assignedStudentNames });
+  const dhWantPaths = new Set();
+  let dhWantTimer = null;
+  function dhFetchPinged(items) {
+    items.forEach((x) => { if (dhWanted(x.p, x.i)) dhWantPaths.add(x.p); });
+    clearTimeout(dhWantTimer);
+    dhWantTimer = setTimeout(async () => {
+      const paths = [...dhWantPaths]; dhWantPaths.clear();
+      try {
+        for (let i = 0; i < paths.length; i += 50) {
+          const { data, error } = await supabase.from(DH_TABLE).select('path,coll,cg,id,data,updated_at').in('path', paths.slice(i, i + 50));
+          if (error) throw error;
+          data.forEach((r) => { dhSeen.set(r.path, r.updated_at); dhListeners.forEach((l) => l.onEvent('UPDATE', r)); });
+        }
+      } catch (e) { console.warn('live fetch', e); }
+    }, 250);
   }
   async function dhPoll() {
     if (dhPolling) { dhAgain = true; return; }
@@ -6523,12 +6541,12 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
       const from = new Date(Math.max(0, Date.parse(dhSince) - 10000)).toISOString();
       const meta = [], scope = dhScope();
       for (let i = 0; ; i += 1000) {
-        const { data, error } = await supabase.from(DH_TABLE).select('path,updated_at').gt('updated_at', from).or(scope).order('updated_at').order('path').range(i, i + 999);
+        const { data, error } = await supabase.from(DH_TABLE).select('path,updated_at,to:data->>to,studentName:data->>studentName,assignedStudentNames:data->assignedStudentNames').gt('updated_at', from).or(scope).order('updated_at').order('path').range(i, i + 999);
         if (error) throw error;
         meta.push(...data);
         if (data.length < 1000) break;
       }
-      const need = meta.filter((m) => dhSeen.get(m.path) !== m.updated_at).map((m) => m.path);
+      const need = meta.filter((m) => dhSeen.get(m.path) !== m.updated_at && dhWanted(m.path, m)).map((m) => m.path);
       for (let i = 0; i < need.length; i += 50) {
         const { data, error } = await supabase.from(DH_TABLE).select('path,coll,cg,id,data,updated_at').in('path', need.slice(i, i + 50));
         if (error) throw error;
@@ -6544,7 +6562,7 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
   let dhHiddenAt = 0; // brief app switches do not re-check everything; reconnects still do
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') dhHiddenAt = Date.now();
-    else if (Date.now() - dhHiddenAt > 30000) dhResyncAll();
+    else if (Date.now() - dhHiddenAt > 300000) dhResyncAll();
   });
 
   function onSnapshot(t, a, b, c) {
@@ -6591,7 +6609,6 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
     L.target = t;
     dhListeners.add(L);
     dhPing();
-    dhLive();
     (async () => {
       await dhStart();
       let delay = 1500;
@@ -6629,7 +6646,7 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
     try {
       const { error } = await supabase.rpc('dh_apply', { ops });
       if (error) throw dhErrOf(error);
-      Promise.resolve(dhPing().send({ type: 'broadcast', event: 'changed', payload: { del: ops.filter((o) => o.op === 'delete').map((o) => o.path).slice(0, 200) } })).catch(() => {});
+      Promise.resolve(dhPing().send({ type: 'broadcast', event: 'changed', payload: { del: ops.filter((o) => o.op === 'delete').map((o) => o.path).slice(0, 200), set: ops.filter((o) => o.op !== 'delete').map((o) => ({ p: o.path, i: dhInfo(o.data) })).slice(0, 200) } })).catch(() => {});
     } finally { ops.forEach((o) => dhDoneWrite(o.path)); }
   }
   const setDoc = (ref, data, opts) => dhApply([dhOp(opts && opts.merge ? 'merge' : 'set', ref, data)]);
