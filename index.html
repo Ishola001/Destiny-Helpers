@@ -1607,6 +1607,8 @@
 
 
     let state = loadState();
+    // A tab that was in Admin stays in Admin, even if a student signed in from another tab.
+    try { if (sessionStorage.getItem('dhPortal') === 'admin' && state.portal !== 'admin') { state.portal = 'admin'; state.view = 'admin-panel'; state.currentStudent = null; } } catch (e) {}
     const initialHashView = location.hash.replace(/^#/, "");
     if (/^(form|student-subjects|student-syllabus|student-lesson|student-subtopics|student-questions|student-cbt|student-ask|student-private-chat|student-leaderboard|admin-panel|admin-classroom|admin-leaderboard|admin-deleted-students|admin-settings|admin-add-questions|admin-ask|admin-private-chat)$/.test(initialHashView)) state.view = initialHashView;
 
@@ -1662,6 +1664,7 @@
     }
     let __copied = null;
     function saveStateNow() {
+      try { sessionStorage.setItem('dhPortal', state.portal); } catch (e) {}
       clearTimeout(__saveTimer); __saveTimer = null;
       const list = state.customQuestions || [], mark = list.length + ':' + (state.questionImports || []).length;
       if (list.length && mark !== __copied) { __copied = mark; questionCopy('readwrite', (s) => s.put(list, 'all')); }
@@ -1984,6 +1987,14 @@ if (nextView === 'student-questions' && state.view !== 'student-questions') wind
     let lastNotifRecipient = null;
     const NOTIF_ICONS = { message: "💬", comment: "📝", question: "❓", commend: "🏅", student: "👤", info: "🔔" };
 
+    function dhKeepRead() {
+      let ids; try { ids = new Set(JSON.parse(localStorage.getItem('dhReadNotifs') || '[]')); } catch (e) { ids = new Set(); }
+      const before = ids.size;
+      (state.notifications || []).forEach((n) => { if (n.read) ids.add(n.id); else if (ids.has(n.id)) n.read = true; });
+      if (ids.size !== before) { try { localStorage.setItem('dhReadNotifs', JSON.stringify([...ids].slice(-2000))); } catch (e) {} }
+    }
+    window.dhKeepRead = dhKeepRead;
+
     function recipientName() {
       if (state.portal === "admin") return "Admin";
       if (state.portal === "student" && state.currentStudent) return state.currentStudent.name;
@@ -2005,7 +2016,7 @@ if (nextView === 'student-questions' && state.view !== 'student-questions') wind
         state.notifications.push(n); changed = true;
         if (Date.now() - n.ts < 600000) { try { showSystemNotification(n); } catch (e) {} }
       });
-      if (changed) { state.notifications.sort((a, b) => (b.ts || 0) - (a.ts || 0)); try { localStorage.setItem(STORAGE_KEY, JSON.stringify((({ subjects, ...p }) => p)(state))); } catch (e) {} }
+      if (changed) { dhKeepRead(); state.notifications.sort((a, b) => (b.ts || 0) - (a.ts || 0)); try { localStorage.setItem(STORAGE_KEY, JSON.stringify((({ subjects, ...p }) => p)(state))); } catch (e) {} }
     }
     window.dhSyncClassroomNotifs = dhSyncClassroomNotifs;
 
@@ -2073,6 +2084,7 @@ if (nextView === 'student-questions' && state.view !== 'student-questions') wind
     }
 
     function renderNotifPanel() {
+      dhKeepRead();
       const panel = document.getElementById("notifPanel");
       if (!panel) return;
       const me = recipientName();
@@ -2648,9 +2660,28 @@ if (nextView === 'student-questions' && state.view !== 'student-questions') wind
     function render() {
       const old = document.querySelector(".chat-messages");
       window.__dhChatPrev = old ? { key: old.dataset.key, top: old.scrollTop, bottom: old.scrollHeight - old.scrollTop - old.clientHeight < 80 } : null;
+      const restore = dhKeepPlace();
       renderCore();
       afterRender();
+      restore();
       restoreCbtCalculator();
+    }
+
+    function dhKeepPlace() {
+      if (window.__dhRenderedView !== state.view) return () => {};
+      const sig = (el) => el.tagName + '|' + el.className + '|' + (el.getAttribute('style') || '');
+      const nth = (el) => [...document.getElementsByTagName(el.tagName)].filter((x) => sig(x) === sig(el));
+      const boxes = [...document.body.getElementsByTagName('*')].filter((el) => (el.scrollTop > 0 || el.scrollLeft > 0) && !el.classList.contains('chat-messages'))
+        .map((el) => ({ id: el.id, tag: el.tagName, key: sig(el), i: nth(el).indexOf(el), top: el.scrollTop, left: el.scrollLeft }));
+      const y = window.scrollY, act = document.activeElement;
+      const fields = !window.__dhKeepFields ? [] : [...document.querySelectorAll('#mainContent input[id], #mainContent textarea[id]')]
+        .filter((f) => !/^(file|radio|checkbox)$/.test(f.type) && (f === act || f.value !== f.defaultValue))
+        .map((f) => ({ id: f.id, value: f.value, focus: f === act, a: f.selectionStart, b: f.selectionEnd }));
+      return () => {
+        fields.forEach((s) => { const f = document.getElementById(s.id); if (!f) return; f.value = s.value; if (s.focus) { f.focus({ preventScroll: true }); try { f.setSelectionRange(s.a, s.b); } catch (e) {} } });
+        boxes.forEach((s) => { const el = s.id ? document.getElementById(s.id) : [...document.getElementsByTagName(s.tag)].filter((x) => sig(x) === s.key)[s.i]; if (el) { el.scrollTop = s.top; el.scrollLeft = s.left; } });
+        if (Math.abs(window.scrollY - y) > 1) window.scrollTo({ top: y, behavior: 'instant' });
+      };
     }
 
     function afterRender() {
@@ -2674,6 +2705,8 @@ if (nextView === 'student-questions' && state.view !== 'student-questions') wind
     }
 
     function renderCore() {
+      if (state.portal === 'admin' && String(state.view).startsWith('student-')) state.view = state.view === 'student-leaderboard' ? 'admin-leaderboard' : state.view === 'student-cbt' ? 'admin-classroom' : 'admin-panel';
+      if (state.portal === 'student' && String(state.view).startsWith('admin-')) state.view = 'student-subjects';
       const __preserveScroll = window.__dhRenderedView === state.view;
       const __savedScrollY = window.scrollY || window.pageYOffset || 0;
       renderHeader();
@@ -4711,7 +4744,7 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
       saveState();render();showToast('Classroom exam and its submissions permanently deleted.');
       dhBg(window.cloud.deleteDocs(paths),'finish deleting the exam');
     }
-    function finalizeExpiredClassroomSubmissions(){if(state.portal!=='admin'||!window.cloud?.updateClassroomSubmission)return;(state.classroomSubmissions||[]).filter(s=>s.status==='in_progress'&&!s._finalizing&&Number(s.endsAt)>0&&Number(s.endsAt)<=Date.now()).forEach(s=>{s._finalizing=true;const ex=classroomExamById(s.examId);if(!ex){s._finalizing=false;return;}const key=state.classroomAnswerKeys?.[ex.id]||{};queueClassroomSubmissionUpdate(s.examId,s.studentName,{status:'submitted',attempted:Object.keys(s.answers||{}).length,submittedAt:Date.now(),autoSubmitted:true}).then(()=>{s.status='submitted';s.attempted=Object.keys(s.answers||{}).length;s.submittedAt=Date.now();saveState();renderSoon();}).catch(e=>{s._finalizing=false;console.warn('Expired classroom exam finalization failed',e);});});}
+    function finalizeExpiredClassroomSubmissions(){if(state.portal!=='admin'||!window.cloud?.updateClassroomSubmission)return;(state.classroomSubmissions||[]).filter(s=>s.status==='in_progress'&&!s._finalizing&&Number(s.endsAt)>0&&Number(s.endsAt)+180000<=Date.now()).forEach(s=>{s._finalizing=true;const ex=classroomExamById(s.examId);if(!ex){s._finalizing=false;return;}const key=state.classroomAnswerKeys?.[ex.id]||{};queueClassroomSubmissionUpdate(s.examId,s.studentName,{status:'submitted',attempted:Object.keys(s.answers||{}).length,submittedAt:Date.now(),autoSubmitted:true}).then(()=>{s.status='submitted';s.attempted=Object.keys(s.answers||{}).length;s.submittedAt=Date.now();saveState();renderSoon();}).catch(e=>{s._finalizing=false;console.warn('Expired classroom exam finalization failed',e);});});}
     async function deleteClassroomLeaderboard(id){
       if(state.portal!=='admin')return;const p=(state.publishedClassroomLeaderboards||[]).find(x=>x.id===id);if(!p)return;
       if(!await askConfirm({title:'Move to Deleted?',body:`The “${p.examLabel}” leaderboard will be hidden from students. You can restore it later.`,label:'Move to Deleted'}))return;
@@ -4739,8 +4772,8 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
       saveState();render();showToast('Classroom leaderboard permanently deleted.');
       dhBg(window.cloud.removeLeaderboards([id]),'finish deleting the leaderboard');
     }
-    function renderClassroomExamPanel(){finalizeExpiredClassroomSubmissions();const active=(state.classroomExams||[]).filter(e=>!e.deletedAt),deleted=(state.classroomExams||[]).filter(e=>!!e.deletedAt);const initialSubject=state.subjects.find(s=>s.id===(state.classroomDraft?.subjectId||state.subjects[0]?.id))||state.subjects[0];if(initialSubject&&!state.classroomDraft.subjectId)state.classroomDraft.subjectId=initialSubject.id;state.classroomSelectedStudents=state.classroomSelectedStudents||[];const checks=(state.registeredStudents||[]).map(st=>{const on=state.classroomSelectedStudents.includes(st.name);return `<button type="button" class="classroom-student-option ${on?'selected':''}" data-student-name="${escapeHtml(st.name)}" aria-pressed="${on}" onclick="classroomToggleStudent('${String(st.name).replace(/\\/g,'\\\\').replace(/'/g,"\\'")}')"><span class="student-name">${escapeHtml(st.name)}</span><span class="student-select-dot">${on?'✓':''}</span></button>`;}).join('');return `<div class="card"><div class="qa-top"><div><h2>🏫 Classroom CBT — Create &amp; Assign</h2><p class="muted">One shared question set for selected students. Each student's timer starts only when they press Start Examination.</p></div><span class="badge">${active.length} active exam(s)</span></div><div class="form-group"><label>Assign to students</label><div class="btn-row"><button type="button" class="btn btn-outline btn-sm" onclick="classroomSelectStudents(true)">Select all</button><button type="button" class="btn btn-outline btn-sm" onclick="classroomSelectStudents(false)">Clear selection</button><span class="badge" id="classroomSelectedCount">${state.classroomSelectedStudents.length} selected</span></div><div class="classroom-student-list">${checks||'<p class="muted">No registered students.</p>'}</div></div><div class="form-group"><label for="classroomSubject">Subject</label><select id="classroomSubject" class="input" onchange="classroomAdminSubjectChanged()">${state.subjects.map(s=>`<option value="${escapeHtml(s.id)}" ${s.id===initialSubject?.id?'selected':''}>${escapeHtml(s.name)}</option>`).join('')}</select></div><div id="classroomTopicWrap">${classroomTopicMarkup(initialSubject)}</div><div class="grid-2"><div class="form-group"><label for="classroomCount">Question count</label><select id="classroomCount" class="input">${[5,10,20,30,40,50,60].map(n=>`<option value="${n}" ${n===20?'selected':''}>${n} questions</option>`).join('')}</select></div><div class="form-group"><label for="classroomDuration">Duration</label><select id="classroomDuration" class="input">${[10,20,30,45,60,90,120].map(n=>`<option value="${n}" ${n===30?'selected':''}>${n} minutes</option>`).join('')}</select></div></div><button class="btn btn-admin" onclick="assignClassroomExam()">Assign Classroom CBT →</button></div><div class="card"><div class="qa-top"><h2>📋 Assigned Exams &amp; Monitoring</h2><span class="badge">${active.length} exam(s)</span></div>${active.length?active.map(ex=>{const subs=ex.assignedStudentNames.map(n=>classroomSubmission(ex.id,n));const done=subs.filter(x=>x?.status==='submitted').length,allDone=subs.length===ex.assignedStudentNames.length&&done===subs.length;return `<div class="note-item"><div class="qa-top"><div><b>${escapeHtml(ex.title)}</b><p class="muted">${ex.questionCount} questions · ${ex.durationMinutes} minutes · Assigned ${escapeHtml(ex.createdLabel||'')}</p></div><span class="badge">${done}/${subs.length} submitted</span></div><div class="classroom-monitor-wrap"><table class="classroom-monitor"><thead><tr><th>Student</th><th>Progress</th><th>Status</th><th>Score</th><th>Accuracy</th><th>Corrections</th></tr></thead><tbody>${ex.assignedStudentNames.map((n,i)=>{const sub=subs[i],status=sub?.status||'assigned',submitted=status==='submitted',correct=submitted?Number(classroomSubmission(ex.id,n)?.correct||0):0,pct=submitted?Math.round(correct/Math.max(1,ex.questionCount)*100):0,progress=submitted?100:status==='in_progress'?Math.min(95,Math.round(Object.keys(sub?.answers||{}).length/Math.max(1,ex.questionCount)*100)):0;return `<tr><td><b>${escapeHtml(n)}</b></td><td><span>${progress}%</span><div class="classroom-progress"><span style="width:${progress}%"></span></div></td><td><span class="classroom-status ${submitted?'submitted':status==='in_progress'?'progress':'waiting'}">${submitted?'✓ Submitted':status==='in_progress'?'● In progress':'○ Not started'}</span></td><td>${submitted?`${correct}/${ex.questionCount}`:'—'}</td><td>${submitted?pct+'%':'—'}</td><td>${submitted?`<button type="button" class="btn btn-primary btn-sm" data-name="${escapeHtml(n)}" onclick="dhAdminViewCorrections('${ex.id}',this.dataset.name)">View</button>`:'—'}</td></tr>`;}).join('')}</tbody></table></div><div class="btn-row mt-1">${!ex.publishedLeaderboard?`<button class="btn btn-admin btn-sm" onclick="publishAssignedClassroomLeaderboard('${ex.id}')">Publish leaderboard</button>`:`<button class="btn btn-outline btn-sm" onclick="publishAssignedClassroomLeaderboard('${ex.id}')">Update leaderboard</button>`}${ex.publishedLeaderboard?'<span class="badge">Leaderboard published</span>':''}<button class="btn btn-outline btn-sm" onclick="softDeleteClassroomExam('${ex.id}')">Move to Deleted</button></div>${ex.publishedLeaderboard?`<div class="hist-scroll"><table style="width:100%"><thead><tr><th>Rank</th><th>Student</th><th>Score</th><th>%</th></tr></thead><tbody>${classroomRankRows(ex).map(r=>`<tr><td>${r.rank}</td><td>${escapeHtml(r.name)}</td><td>${r.status==='submitted'?`${r.correct}/${r.total}`:'—'}</td><td>${r.status==='submitted'?r.percentage+'%':'Not submitted'}</td></tr>`).join('')}</tbody></table></div>`:''}</div>`}).join(''):'<p class="muted">No classroom exams have been assigned yet.</p>'}</div>${deleted.length?`<div class="card"><h3>🗑 Deleted Classroom Exams</h3>${deleted.map(ex=>`<div class="note-item"><b>${escapeHtml(ex.title)}</b><p class="muted">${ex.assignedStudentNames.length} assigned student(s)</p><div class="btn-row"><button class="btn btn-primary btn-sm" onclick="restoreClassroomExam('${ex.id}')">Restore</button><button class="btn btn-danger btn-sm" onclick="permanentlyDeleteClassroomExam('${ex.id}')">Delete permanently</button></div></div>`).join('')}</div>`:''}`;}
-    function renderClassroomLeaderboardsPanel(){return `<div class="card"><h3>🏆 Published Classroom Leaderboards</h3>${(state.publishedClassroomLeaderboards||[]).map(p=>`<div class="note-item"><b>${escapeHtml(p.examLabel)}</b><p class="muted">Published ${escapeHtml(p.publishedLabel||'')} · ${(p.rows||[]).length} students</p><div class="hist-scroll"><table style="width:100%"><thead><tr><th>Rank</th><th>Student</th><th>Score</th><th>%</th><th></th></tr></thead><tbody>${(p.rows||[]).map(r=>`<tr><td>${r.rank}</td><td>${escapeHtml(r.name)}</td><td>${r.status==='submitted'?`${r.correct}/${r.total}`:'—'}</td><td>${r.status==='submitted'?r.percentage+'%':'Not submitted'}</td><td>${r.status==='submitted'?`<button type="button" class="btn btn-primary btn-sm" data-name="${escapeHtml(r.name)}" onclick="dhAdminViewCorrections('${p.examId}',this.dataset.name)">View</button>`:''}</td></tr>`).join('')}</tbody></table></div><button class="btn btn-danger btn-sm mt-1" onclick="deleteClassroomLeaderboard('${p.id}')">Move to Deleted</button></div>`).join('')||'<p class="muted">No classroom leaderboards published yet.</p>'}</div>${(state.deletedClassroomLeaderboards||[]).length?`<div class="card"><h3>🗑 Deleted Classroom Leaderboards</h3>${state.deletedClassroomLeaderboards.map(p=>`<div class="note-item"><b>${escapeHtml(p.examLabel)}</b><p class="muted">Deleted ${escapeHtml(p.deletedLabel||'')}</p><div class="btn-row"><button class="btn btn-primary btn-sm" onclick="restoreClassroomLeaderboard('${p.id}')">Restore</button><button class="btn btn-danger btn-sm" onclick="permanentlyDeleteClassroomLeaderboard('${p.id}')">Delete permanently</button></div></div>`).join('')}</div>`:''}`;}
+    function renderClassroomExamPanel(){finalizeExpiredClassroomSubmissions();const active=(state.classroomExams||[]).filter(e=>!e.deletedAt),deleted=(state.classroomExams||[]).filter(e=>!!e.deletedAt);const initialSubject=state.subjects.find(s=>s.id===(state.classroomDraft?.subjectId||state.subjects[0]?.id))||state.subjects[0];if(initialSubject&&!state.classroomDraft.subjectId)state.classroomDraft.subjectId=initialSubject.id;state.classroomSelectedStudents=state.classroomSelectedStudents||[];const checks=(state.registeredStudents||[]).map(st=>{const on=state.classroomSelectedStudents.includes(st.name);return `<button type="button" class="classroom-student-option ${on?'selected':''}" data-student-name="${escapeHtml(st.name)}" aria-pressed="${on}" onclick="classroomToggleStudent('${String(st.name).replace(/\\/g,'\\\\').replace(/'/g,"\\'")}')"><span class="student-name">${escapeHtml(st.name)}</span><span class="student-select-dot">${on?'✓':''}</span></button>`;}).join('');return `<div class="card"><div class="qa-top"><div><h2>🏫 Classroom CBT — Create &amp; Assign</h2><p class="muted">One shared question set for selected students. Each student's timer starts only when they press Start Examination.</p></div><span class="badge">${active.length} active exam(s)</span></div><div class="form-group"><label>Assign to students</label><div class="btn-row"><button type="button" class="btn btn-outline btn-sm" onclick="classroomSelectStudents(true)">Select all</button><button type="button" class="btn btn-outline btn-sm" onclick="classroomSelectStudents(false)">Clear selection</button><span class="badge" id="classroomSelectedCount">${state.classroomSelectedStudents.length} selected</span></div><div class="classroom-student-list">${checks||'<p class="muted">No registered students.</p>'}</div></div><div class="form-group"><label for="classroomSubject">Subject</label><select id="classroomSubject" class="input" onchange="classroomAdminSubjectChanged()">${state.subjects.map(s=>`<option value="${escapeHtml(s.id)}" ${s.id===initialSubject?.id?'selected':''}>${escapeHtml(s.name)}</option>`).join('')}</select></div><div id="classroomTopicWrap">${classroomTopicMarkup(initialSubject)}</div><div class="grid-2"><div class="form-group"><label for="classroomCount">Question count</label><select id="classroomCount" class="input">${[5,10,20,30,40,50,60].map(n=>`<option value="${n}" ${n===20?'selected':''}>${n} questions</option>`).join('')}</select></div><div class="form-group"><label for="classroomDuration">Duration</label><select id="classroomDuration" class="input">${[10,20,30,45,60,90,120].map(n=>`<option value="${n}" ${n===30?'selected':''}>${n} minutes</option>`).join('')}</select></div></div><button class="btn btn-admin" onclick="assignClassroomExam()">Assign Classroom CBT →</button></div><div class="card"><div class="qa-top"><h2>📋 Assigned Exams &amp; Monitoring</h2><span class="badge">${active.length} exam(s)</span></div>${active.length?active.map(ex=>{const subs=ex.assignedStudentNames.map(n=>classroomSubmission(ex.id,n));const done=subs.filter(x=>x?.status==='submitted').length,allDone=subs.length===ex.assignedStudentNames.length&&done===subs.length;return `<div class="note-item"><div class="qa-top"><div><b>${escapeHtml(ex.title)}</b><p class="muted">${ex.questionCount} questions · ${ex.durationMinutes} minutes · Assigned ${escapeHtml(ex.createdLabel||'')}</p></div><span class="badge">${done}/${subs.length} submitted</span></div><div class="classroom-monitor-wrap"><table class="classroom-monitor"><thead><tr><th>Student</th><th>Progress</th><th>Status</th><th>Score</th><th>Accuracy</th><th>Corrections</th></tr></thead><tbody>${ex.assignedStudentNames.map((n,i)=>{const sub=subs[i],status=sub?.status||'assigned',submitted=status==='submitted',correct=submitted?Number(classroomSubmission(ex.id,n)?.correct||0):0,pct=submitted?Math.round(correct/Math.max(1,ex.questionCount)*100):0,progress=submitted?100:status==='in_progress'?Math.min(95,Math.round(Object.keys(sub?.answers||{}).length/Math.max(1,ex.questionCount)*100)):0;return `<tr><td><b>${escapeHtml(n)}</b></td><td><span>${progress}% · ${submitted?Number(sub?.attempted||Object.keys(sub?.answers||{}).length):Object.keys(sub?.answers||{}).length}/${ex.questionCount} answered</span><div class="classroom-progress"><span style="width:${progress}%"></span></div></td><td><span class="classroom-status ${submitted?'submitted':status==='in_progress'?'progress':'waiting'}">${submitted?'✓ Submitted':status==='in_progress'?'● In progress':'○ Not started'}</span></td><td>${submitted?`${correct}/${ex.questionCount}`:'—'}</td><td>${submitted?pct+'%':'—'}</td><td>${submitted?`<button type="button" class="btn btn-primary btn-sm" data-name="${escapeHtml(n)}" onclick="dhAdminViewCorrections('${ex.id}',this.dataset.name)">View</button>`:'—'}</td></tr>`;}).join('')}</tbody></table></div><div class="btn-row mt-1">${!ex.publishedLeaderboard?`<button class="btn btn-admin btn-sm" onclick="publishAssignedClassroomLeaderboard('${ex.id}')">Publish leaderboard</button>`:`<button class="btn btn-outline btn-sm" onclick="publishAssignedClassroomLeaderboard('${ex.id}')">Update leaderboard</button>`}${ex.publishedLeaderboard?'<span class="badge">Leaderboard published</span>':''}<button class="btn btn-outline btn-sm" onclick="softDeleteClassroomExam('${ex.id}')">Move to Deleted</button></div>${ex.publishedLeaderboard?`<div class="hist-scroll"><table style="width:100%"><thead><tr><th>Rank</th><th>Student</th><th>Score</th><th>%</th></tr></thead><tbody>${classroomRankRows(ex).map(r=>`<tr><td>${r.rank}</td><td>${escapeHtml(r.name)}</td><td>${r.status==='submitted'?`${r.correct}/${r.total}`:'—'}</td><td>${r.status==='submitted'?r.percentage+'%':'Not submitted'}</td></tr>`).join('')}</tbody></table></div>`:''}</div>`}).join(''):'<p class="muted">No classroom exams have been assigned yet.</p>'}</div>${deleted.length?`<div class="card"><h3>🗑 Deleted Classroom Exams</h3>${deleted.map(ex=>`<div class="note-item"><b>${escapeHtml(ex.title)}</b><p class="muted">${ex.assignedStudentNames.length} assigned student(s)</p><div class="btn-row"><button class="btn btn-primary btn-sm" onclick="restoreClassroomExam('${ex.id}')">Restore</button><button class="btn btn-danger btn-sm" onclick="permanentlyDeleteClassroomExam('${ex.id}')">Delete permanently</button></div></div>`).join('')}</div>`:''}`;}
+    function renderClassroomLeaderboardsPanel(){return `<div class="card"><h3>🏆 Published Classroom Leaderboards</h3>${dhHide('cp',(state.publishedClassroomLeaderboards||[]).length)}${dhCut('cp',state.publishedClassroomLeaderboards||[]).map(p=>`<div class="note-item"><b>${escapeHtml(p.examLabel)}</b><p class="muted">Published ${escapeHtml(p.publishedLabel||'')} · ${(p.rows||[]).length} students</p><div class="hist-scroll"><table style="width:100%"><thead><tr><th>Rank</th><th>Student</th><th>Score</th><th>%</th><th></th></tr></thead><tbody>${(p.rows||[]).map(r=>`<tr><td>${r.rank}</td><td>${escapeHtml(r.name)}</td><td>${r.status==='submitted'?`${r.correct}/${r.total}`:'—'}</td><td>${r.status==='submitted'?r.percentage+'%':'Not submitted'}</td><td>${r.status==='submitted'?`<button type="button" class="btn btn-primary btn-sm" data-name="${escapeHtml(r.name)}" onclick="dhAdminViewCorrections('${p.examId}',this.dataset.name)">View</button>`:''}</td></tr>`).join('')}</tbody></table></div><button class="btn btn-danger btn-sm mt-1" onclick="deleteClassroomLeaderboard('${p.id}')">Move to Deleted</button></div>`).join('')||((state.publishedClassroomLeaderboards||[]).length?'':'<p class="muted">No classroom leaderboards published yet.</p>')}${dhMore('cp',(state.publishedClassroomLeaderboards||[]).length)}</div>${(state.deletedClassroomLeaderboards||[]).length?`<div class="card"><h3>🗑 Deleted Classroom Leaderboards</h3>${dhHide('cd',state.deletedClassroomLeaderboards.length)}${dhCut('cd',state.deletedClassroomLeaderboards).map(p=>`<div class="note-item"><b>${escapeHtml(p.examLabel)}</b><p class="muted">Deleted ${escapeHtml(p.deletedLabel||'')}</p><div class="btn-row"><button class="btn btn-primary btn-sm" onclick="restoreClassroomLeaderboard('${p.id}')">Restore</button><button class="btn btn-danger btn-sm" onclick="permanentlyDeleteClassroomLeaderboard('${p.id}')">Delete permanently</button></div></div>`).join('')}${dhMore('cd',state.deletedClassroomLeaderboards.length)}</div>`:''}`;}
 
     let classroomTicker = null;
     const classroomExpiryInFlight = new Set();
@@ -4767,6 +4800,10 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
     // Remembers exams this device has just submitted, so a stale 'in_progress' copy arriving from sync cannot reopen them.
     const dhClassroomSubmittedLocal = new Map();
     window.dhOverlaySubmittedClassroom = function(list){
+      ((window.dhPendingSubmissions && window.dhPendingSubmissions()) || []).forEach((p) => {
+        const sub = (list || []).find((x) => x.examId === p.examId && x.studentName === p.studentName);
+        if (!sub) list.push({ ...p }); else if (sub.status !== 'submitted' || p.status === 'submitted') Object.assign(sub, p);
+      });
       dhClassroomSubmittedLocal.forEach((rec,key)=>{
         const sub=(list||[]).find(x=>x.examId+'|'+x.studentName===key);
         if(sub&&sub.status==='submitted'){dhClassroomSubmittedLocal.delete(key);return;}
@@ -4821,18 +4858,19 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
       if(a){a.submitted=true;a._submitting=true;}if(classroomTicker)clearInterval(classroomTicker);classroomTicker=null;
       const dhSubPatch={status:'submitted',answers,attempted,submittedAt:Date.now(),autoSubmitted:!!auto,index:a?.index||subOverride?.index||0};
       dhClassroomSubmittedLocal.set(dhSubKey,dhSubPatch);
-      try { await queueClassroomSubmissionUpdate(exam.id,studentName,dhSubPatch); }
+      let dhSent;
+      try { dhSent = await queueClassroomSubmissionUpdate(exam.id,studentName,dhSubPatch); }
       catch(e){console.error('Classroom submission sync failed',e);dhClassroomSubmittedLocal.delete(dhSubKey);if(a){a.submitted=false;a._submitting=false;}saveState();showToast('Submission is saved on this device but has not reached the admin yet. Reconnect and press Submit again.');return;}
       state.activeClassroomCbt=null;
       if (classroomTicker) clearInterval(classroomTicker);
       classroomTicker=null;
       state.view='student-cbt';
       saveState(); render();
-      showToast(auto?'Time is up. Your assigned examination was submitted successfully.':'Your assigned examination was submitted successfully.');
+      showToast(dhSent==='queued'?'NOT SENT YET. Your answers are saved on this phone. Turn on data and keep the app open until you see “Exam sent ✓”.':auto?'Time is up. Your assigned examination was submitted successfully.':'Your assigned examination was submitted successfully.');
     }
     function finalizeExpiredClassroomSubmissions(){
       if(state.portal!=='admin')return;
-      (state.classroomSubmissions||[]).filter(s=>s.status==='in_progress'&&Number(s.endsAt)>0&&Number(s.endsAt)<=Date.now()).forEach(s=>{
+      (state.classroomSubmissions||[]).filter(s=>s.status==='in_progress'&&Number(s.endsAt)>0&&Number(s.endsAt)+180000<=Date.now()).forEach(s=>{
         const key=s.examId+'|'+s.studentName;
         if(classroomExpiryInFlight.has(key))return;
         const ex=classroomExamById(s.examId); if(!ex)return;
@@ -4867,10 +4905,16 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
         <h3 class="mt-2">Question Navigator</h3><div class="cbt-question-grid">${nav}</div>
       </div>`;
     }
+    const dhLbUi = {};
+    const dhLbState = (k) => dhLbUi[k] || (dhLbUi[k] = { hidden: false, n: 5 });
+    const dhCut = (k, list) => dhLbState(k).hidden ? [] : list.slice(0, dhLbState(k).n);
+    const dhHide = (k, total) => total ? `<button type="button" class="btn btn-outline btn-sm mt-1" onclick="dhLbAct('${k}','hide')">${dhLbState(k).hidden ? 'Show' : 'Hide'} leaderboards (${total})</button>` : '';
+    const dhMore = (k, total) => { const u = dhLbState(k); if (u.hidden || total <= 5) return ''; return `<div class="btn-row mt-1">${u.n < total ? `<button type="button" class="btn btn-outline btn-sm" onclick="dhLbAct('${k}','more')">View more (${total - u.n})</button>` : ''}${u.n > 5 ? `<button type="button" class="btn btn-outline btn-sm" onclick="dhLbAct('${k}','less')">Show less</button>` : ''}</div>`; };
+    window.dhLbAct = (k, act) => { const u = dhLbState(k); if (act === 'hide') u.hidden = !u.hidden; else u.n = act === 'more' ? u.n + 5 : 5; render(); };
     function renderWeeklyAdminPanel(){
       const w=lbRange(), rows=weeklyRows(), pubs=(state.publishedLeaderboards||[]).slice().sort((a,b)=>(b.publishedAt||0)-(a.publishedAt||0));
       return `<div class="card"><div class="qa-top"><div><h2>🏆 Weekly Leaderboard</h2><p class="muted">${escapeHtml(w.label)}. Scores remain private until published.</p></div><span class="badge">${rows.length} participants</span></div><p class="muted">Ranked by percentage of correct answers. Unanswered questions count as wrong.</p><div class="btn-row mt-1"><label>From <input type="date" value="${w.from}" max="${w.to}" onchange="setLbDate('from',this.value)"></label><label>To <input type="date" value="${w.to}" min="${w.from}" onchange="setLbDate('to',this.value)"></label></div><div class="btn-row mt-1"><button class="btn btn-outline btn-sm" onclick="setLbAll(true)">Select all</button><button class="btn btn-outline btn-sm" onclick="setLbAll(false)">Clear</button></div><div style="max-height:220px;overflow:auto">${(state.registeredStudents||[]).map((s,i)=>`<label style="display:flex;gap:10px;align-items:center;padding:8px 0"><input type="checkbox" style="width:20px;height:20px;flex:none" ${lbSel.off.has(s.name)?'':'checked'} onchange="toggleLbStudent(${i},this.checked)">${escapeHtml(s.name)}</label>`).join('')}</div><div class="btn-row mt-1"><button class="btn btn-admin" onclick="publishWeeklyLeaderboard()">Publish leaderboard for ${rows.length} student(s)</button></div></div>
-      <div class="card"><div class="qa-top"><h3>📚 All Published Leaderboards</h3><span class="badge">${pubs.length} published</span></div>${pubs.length?pubs.map(p=>`<div class="note-item"><div class="qa-top"><div><b>${escapeHtml(p.weekLabel||'Weekly results')}</b><p class="muted">Published ${escapeHtml(p.publishedLabel||'')} · ${(p.rows||[]).length} students</p></div><span class="badge">${p.id===state.adminSelectedLb?.id?'Selected':'Published'}</span></div><div class="btn-row"><button class="btn btn-outline btn-sm" onclick="viewPublishedLeaderboard('${p.id}')">View details</button><button class="btn btn-danger btn-sm" onclick="deletePublishedLeaderboard('${p.id}')">Delete</button></div></div>`).join(''):'<p class="muted">No leaderboard has been published yet.</p>'}</div><div class="card"><h3>🗑 Deleted Leaderboards</h3>${(state.deletedLeaderboards||[]).length?(state.deletedLeaderboards||[]).map(p=>`<div class="note-item"><b>${escapeHtml(p.weekLabel||'Weekly results')}</b><p class="muted">Deleted ${escapeHtml(p.deletedLabel||'')} · ${(p.rows||[]).length} students</p><div class="btn-row"><button class="btn btn-outline btn-sm" onclick="viewDeletedLeaderboard('${p.id}')">View details</button><button class="btn btn-primary btn-sm" onclick="restoreDeletedLeaderboard('${p.id}')">Restore</button><button class="btn btn-danger btn-sm" onclick="permanentlyDeleteLeaderboard('${p.id}')">Delete permanently</button></div></div>`).join(''):'<p class="muted">No deleted leaderboards.</p>'}</div>${state.adminViewingLeaderboard&&state.adminSelectedLb?`<div class="card"><div class="qa-top"><h3>📋 Selected leaderboard details</h3><button class="btn btn-outline btn-sm" onclick="state.adminViewingLeaderboard=false;render()">Close</button></div><p class="muted">${escapeHtml(state.adminSelectedLb.weekLabel||'')} · ${escapeHtml(state.adminSelectedLb.publishedLabel||'')}</p><div class="hist-scroll"><table style="width:100%;border-collapse:collapse"><thead><tr><th>Rank</th><th align="left">Student</th><th>Questions</th><th>Correct</th><th>Percentage</th><th>Subjects</th></tr></thead><tbody>${(state.adminSelectedLb.rows||[]).map(r=>`<tr><td>${r.rank}</td><td>${escapeHtml(r.name)}</td><td>${r.questions ?? r.subjectBreakdown?.[0]?.total ?? r.total}</td><td>${r.correct ?? '-'}</td><td>${r.avg}%</td><td>${(r.subjectBreakdown||[]).map(x=>`${escapeHtml(x.subjectName)}: ${x.score}% (${x.correct}/${x.total})`).join('<br>')}</td></tr>`).join('')}</tbody></table></div></div>`:''}`;
+      <div class="card"><div class="qa-top"><h3>📚 All Published Leaderboards</h3><span class="badge">${pubs.length} published</span></div>${dhHide('wp',pubs.length)}${pubs.length?dhCut('wp',pubs).map(p=>`<div class="note-item"><div class="qa-top"><div><b>${escapeHtml(p.weekLabel||'Weekly results')}</b><p class="muted">Published ${escapeHtml(p.publishedLabel||'')} · ${(p.rows||[]).length} students</p></div><span class="badge">${p.id===state.adminSelectedLb?.id?'Selected':'Published'}</span></div><div class="btn-row"><button class="btn btn-outline btn-sm" onclick="viewPublishedLeaderboard('${p.id}')">View details</button><button class="btn btn-danger btn-sm" onclick="deletePublishedLeaderboard('${p.id}')">Delete</button></div></div>`).join(''):'<p class="muted">No leaderboard has been published yet.</p>'}${dhMore('wp',pubs.length)}</div><div class="card"><h3>🗑 Deleted Leaderboards</h3>${dhHide('wd',(state.deletedLeaderboards||[]).length)}${(state.deletedLeaderboards||[]).length?dhCut('wd',state.deletedLeaderboards||[]).map(p=>`<div class="note-item"><b>${escapeHtml(p.weekLabel||'Weekly results')}</b><p class="muted">Deleted ${escapeHtml(p.deletedLabel||'')} · ${(p.rows||[]).length} students</p><div class="btn-row"><button class="btn btn-outline btn-sm" onclick="viewDeletedLeaderboard('${p.id}')">View details</button><button class="btn btn-primary btn-sm" onclick="restoreDeletedLeaderboard('${p.id}')">Restore</button><button class="btn btn-danger btn-sm" onclick="permanentlyDeleteLeaderboard('${p.id}')">Delete permanently</button></div></div>`).join(''):'<p class="muted">No deleted leaderboards.</p>'}${dhMore('wd',(state.deletedLeaderboards||[]).length)}</div>${state.adminViewingLeaderboard&&state.adminSelectedLb?`<div class="card"><div class="qa-top"><h3>📋 Selected leaderboard details</h3><button class="btn btn-outline btn-sm" onclick="state.adminViewingLeaderboard=false;render()">Close</button></div><p class="muted">${escapeHtml(state.adminSelectedLb.weekLabel||'')} · ${escapeHtml(state.adminSelectedLb.publishedLabel||'')}</p><div class="hist-scroll"><table style="width:100%;border-collapse:collapse"><thead><tr><th>Rank</th><th align="left">Student</th><th>Questions</th><th>Correct</th><th>Percentage</th><th>Subjects</th></tr></thead><tbody>${(state.adminSelectedLb.rows||[]).map(r=>`<tr><td>${r.rank}</td><td>${escapeHtml(r.name)}</td><td>${r.questions ?? r.subjectBreakdown?.[0]?.total ?? r.total}</td><td>${r.correct ?? '-'}</td><td>${r.avg}%</td><td>${(r.subjectBreakdown||[]).map(x=>`${escapeHtml(x.subjectName)}: ${x.score}% (${x.correct}/${x.total})`).join('<br>')}</td></tr>`).join('')}</tbody></table></div></div>`:''}`;
     }
     Object.assign(window,{setLbDate,toggleLbStudent,setLbAll,deleteChatMessages});
     async function publishWeeklyLeaderboard(){
@@ -6392,7 +6436,7 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
   // ---------- change checks (low data, replaces Realtime) ----------
   // Every 45s while the app is open: ask which rows changed, then download only those.
   const dhListeners = new Set();
-  const DH_POLL_MS = 45000, dhSeen = new Map();
+  const DH_POLL_MS = 10000, dhSeen = new Map();
   let dhSince = null, dhStarting = null, dhPolling = false;
   function dhStart() {
     if (!dhStarting) dhStarting = (async () => {
@@ -6425,6 +6469,19 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
     return dhPingChan;
   }
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') dhPoll(); });
+  let dhLiveChan = null;
+  function dhLive() {
+    if (dhLiveChan) return;
+    dhLiveChan = supabase.channel('dh-db')
+      .on('postgres_changes', { event: '*', schema: 'public', table: DH_TABLE }, (p) => {
+        const del = p.eventType === 'DELETE', row = del ? p.old : p.new;
+        if (!row || !row.path) return;
+        if (!del && !row.coll) { dhPoll(); return; }
+        if (del) dhSeen.delete(row.path); else dhSeen.set(row.path, row.updated_at);
+        dhListeners.forEach((l) => l.onEvent(del ? 'DELETE' : 'UPDATE', row));
+      })
+      .subscribe((st) => { if (st === 'SUBSCRIBED') dhPoll(); });
+  }
   async function dhPoll() {
     if (dhPolling) { dhAgain = true; return; }
     if (!dhListeners.size || !navigator.onLine || document.visibilityState === 'hidden') return;
@@ -6504,6 +6561,7 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
     L.target = t;
     dhListeners.add(L);
     dhPing();
+    dhLive();
     (async () => {
       await dhStart();
       let delay = 1500;
@@ -6560,6 +6618,7 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
 
   const App = window.App;
   const pill = (t, ok) => { const el = document.getElementById("syncPill"); if (el) { el.textContent = t; el.className = "sync-pill " + (ok ? "ok" : "bad"); } };
+  document.addEventListener('click', (e) => { if (e.target.closest && e.target.closest('#syncPill') && window.__dhSyncErr) alert(window.__dhSyncErr); });
   const slug = (n) => String(n).trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "student";
   const clean = (v) => JSON.parse(JSON.stringify(v));
   const sj = (v) => JSON.stringify(v, (k, x) => (x && typeof x === "object" && !Array.isArray(x)) ? Object.keys(x).sort().reduce((o, key) => (o[key] = x[key], o), {}) : x);
@@ -6660,7 +6719,6 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
   let __dhRenderPending = false;
   function renderSoon() {
     __dhRenderPending = true;
-    __dhLastInteraction = Math.max(__dhLastInteraction, Date.now());
     clearTimeout(__dhRenderTimer);
     const run = () => {
       if (!__dhRenderPending || document.visibilityState === 'hidden') return;
@@ -6669,7 +6727,7 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
       const active = document.activeElement;
       const interacting = Date.now() - __dhLastInteraction < 650;
       const scrolling = Date.now() - (window.__dhLastScrollAt || 0) < 500;
-      const editing = active && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName);
+      const editing = active && ((active.tagName === 'SELECT' && Date.now() - __dhLastInteraction < 8000) || (/^(INPUT|TEXTAREA)$/.test(active.tagName) && !active.id && !/^(radio|checkbox|button|submit)$/.test(active.type))) || [...document.querySelectorAll('#mainContent input[type=file]')].some(f => f.files.length);
       if (interacting || scrolling || editing) {
         clearTimeout(__dhRenderTimer);
         __dhRenderTimer = setTimeout(run, 220);
@@ -6678,7 +6736,8 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
       __dhRenderPending = false;
       const st = App.st();
       if (st.view === 'form') return;
-      App.render();
+      window.__dhKeepFields = true;
+      try { App.render(); } finally { window.__dhKeepFields = false; }
     };
     __dhRenderTimer = setTimeout(run, 260);
   }
@@ -6715,6 +6774,7 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
       if (role === "student" && name !== me) continue;
       for (const m of msgs) d.chat[slug(name) + "/" + m.id] = { sname: name, msg: m };
     }
+    window.dhKeepRead && window.dhKeepRead();
     for (const n of s.notifications || []) {
       if (role === 'admin' || n.to === me || n.to === 'Admin') d.notifs[n.id] = n;
     }
@@ -6723,7 +6783,7 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
     return d;
   }
 
-  const fail = (what) => (e) => { console.warn(what, e); delete_synced_hint(); pill("Sync problem", false); setTimeout(() => { try { schedulePush(); } catch {} }, 15000); };
+  const fail = (what) => (e) => { console.warn(what, e); window.__dhSyncErr = what + ': ' + explain(e); delete_synced_hint(); pill("Sync problem", false); setTimeout(() => { try { schedulePush(); } catch {} }, 15000); };
   function delete_synced_hint() {}
 
   const dhUnionResults = (server, local) => {
@@ -6890,6 +6950,8 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
         if (!existed && data.ts && Date.now() - data.ts < 120000) showSystemNotification(data);
       }
       s.notifications.sort((a, b) => (b.ts || 0) - (a.ts || 0));
+      window.dhKeepRead && window.dhKeepRead();
+      if (!removed && !data.read && s.notifications.some((n) => n.id === id && n.read)) schedulePush();
     } else if (kind === "qa") {
       s.qaPosts = (s.qaPosts || []).filter((p) => p.id !== id);
       if (!removed) s.qaPosts.push(data);
@@ -7075,6 +7137,28 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
   window.addEventListener("pagehide", () => { clearTimeout(localPersistTimer); localPersistTimer = null; App.saveLocal(); });
   window.addEventListener("online", () => schedulePush());
 
+  // Answers stay on the phone until the server confirms them, even after closing the app.
+  let dhOutbox = {}, dhFlushing = null;
+  try { dhOutbox = JSON.parse(localStorage.getItem('dhOutbox') || '{}'); } catch (e) {}
+  const dhOutboxSave = () => { try { localStorage.setItem('dhOutbox', JSON.stringify(dhOutbox)); } catch (e) { console.warn('outbox', e); } };
+  function dhFlushOutbox() {
+    if (dhFlushing) return dhFlushing.then(dhFlushOutbox);
+    if (!db || !Object.keys(dhOutbox).length) return Promise.resolve();
+    dhFlushing = (async () => {
+      for (const [id, item] of Object.entries(dhOutbox)) {
+        try {
+          await Promise.race([setDoc(doc(db, 'classroomSubmissions', id), item.data, { merge: true }), new Promise((_, no) => setTimeout(() => no(new Error('timeout')), 15000))]);
+          if (dhOutbox[id] && dhOutbox[id].v === item.v) { delete dhOutbox[id]; dhOutboxSave(); if (item.data.status === 'submitted') pill('Exam sent ✓', true); }
+        } catch (e) { window.__dhSyncErr = explain(e); pill('Sync problem', false); }
+      }
+    })().finally(() => { dhFlushing = null; });
+    return dhFlushing;
+  }
+  window.dhPendingSubmissions = () => Object.values(dhOutbox).map((x) => x.data);
+  setInterval(dhFlushOutbox, 5000);
+  window.addEventListener('online', dhFlushOutbox);
+  document.addEventListener('visibilitychange', dhFlushOutbox);
+
   window.cloud = {
     get ready() { return !!db; },
     start, stop, schedulePush,
@@ -7235,7 +7319,13 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
       return settle(batch.commit());
     },
     async updateClassroomExam(examId, patch) { await authSoft(); if (!db) throw new Error('The cloud database is not connected.'); return settle(setDoc(doc(db, 'classroomExams', examId), clean(patch), { merge: true }), 2500, 'update exam'); },
-    async updateClassroomSubmission(examId, studentName, patch) { await authSoft(); if (!db) throw new Error('The cloud database is not connected.'); const id = examId + '__' + classroomSlug(studentName); await settle(setDoc(doc(db, 'classroomSubmissions', id), clean({ examId, studentName, ...patch, updatedAt: Date.now() }), { merge: true })); return true; },
+    async updateClassroomSubmission(examId, studentName, patch) {
+      const id = examId + '__' + classroomSlug(studentName), old = dhOutbox[id];
+      dhOutbox[id] = { v: Date.now() + Math.random(), at: Date.now(), data: clean({ ...(old && old.data), examId, studentName, ...patch, updatedAt: Date.now() }) };
+      dhOutboxSave();
+      await Promise.race([dhFlushOutbox(), new Promise((r) => setTimeout(r, 6000))]);
+      return dhOutbox[id] ? 'queued' : 'sent';
+    },
     // Delete many documents by path in as few writes as possible. paths: [['collection', 'id'], ...]
     async deleteDocs(paths) {
       await authSoft(); if (!db) throw new Error('The cloud database is not connected.');
