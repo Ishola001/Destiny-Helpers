@@ -2726,6 +2726,10 @@ if (nextView === 'student-questions' && state.view !== 'student-questions') wind
     }
 
     function renderCore() {
+      // Remove old zero-score normal CBT records, then sync the cleaned list.
+      let dhPurged = false;
+      for (const [n, list] of Object.entries(state.studentCbtResults || {})) if ((list || []).some((r) => r.correct === 0)) { state.studentCbtResults[n] = list.filter((r) => r.correct !== 0); dhPurged = true; }
+      if (dhPurged) saveState();
       if (state.portal === 'admin' && String(state.view).startsWith('student-')) state.view = state.view === 'student-leaderboard' ? 'admin-leaderboard' : state.view === 'student-cbt' ? 'admin-classroom' : 'admin-panel';
       if (state.portal === 'student' && String(state.view).startsWith('admin-')) state.view = 'student-subjects';
       const __preserveScroll = window.__dhRenderedView === state.view;
@@ -4620,7 +4624,7 @@ function selectAdminPrivateStudent(studentName) {
     function myWeeklyLb(){const p=state.weeklyLeaderboardPublished,me=state.currentStudent?.name,ok=x=>x&&(state.portal==='admin'||!x.audience||x.audience.includes(me));return ok(p)?p:(state.publishedLeaderboards||[]).find(ok)||null;}
     function weeklyRows() {
       const w=lbRange(); const rows=[];
-      for(const st of (state.registeredStudents||[]).filter(s=>!lbSel.off.has(s.name))) { const rs=(state.studentCbtResults?.[st.name]||[]).filter(r=>(r.ts||0)>=w.start&&(r.ts||0)<w.end); if(!rs.length) continue;
+      for(const st of (state.registeredStudents||[]).filter(s=>!lbSel.off.has(s.name))) { const rs=(state.studentCbtResults?.[st.name]||[]).filter(r=>r.correct!==0&&(r.ts||0)>=w.start&&(r.ts||0)<w.end); if(!rs.length) continue;
         const total=rs.reduce((a,r)=>a+(r.answers||[]).filter(a=>a.chosenIndex!==null).length,0), correct=rs.reduce((a,r)=>a+(r.correct||0),0);
         const subjects=[...new Set(rs.map(r=>r.subjectName))]; const subtopics=new Set();
         rs.forEach(r=>(r.answers||[]).forEach(a=>{const q=findQuestion(a.questionId);if(q){for(const su of state.subjects)for(const tp of su.topics)for(const sb of tp.subtopics)if(sb.questions.some(x=>x.id===q.id))subtopics.add(sb.title);}}));
@@ -4953,7 +4957,7 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
       if(state.portal!=='admin')return;try{await window.cloud.freshResults(state.registeredStudents.map(s=>s.name));}catch(e){console.warn(e);return showToast('Could not get the latest results. Check your connection and try again.');}const w=lbRange(),rows=weeklyRows(),audience=state.registeredStudents.map(s=>s.name).filter(n=>!lbSel.off.has(n));
       if(!rows.length)return showToast('The selected students have no CBT submissions in these dates.');
       if(!await askConfirm({title:'Publish leaderboard?',body:`Publish the weekly leaderboard for ${rows.length} student(s)? Their scores and personalised reports will become visible to them.`,label:'Publish',danger:false}))return;
-      const reports={};rows.forEach(r=>{const tests=(state.studentCbtResults?.[r.name]||[]).filter(x=>(x.ts||0)>=w.start&&(x.ts||0)<w.end);reports[r.name]={...r,tests:tests.map(t=>({id:t.id,subjectName:t.subjectName,score:t.score,correct:t.correct,total:t.total,answers:t.answers||[]}))};});
+      const reports={};rows.forEach(r=>{const tests=(state.studentCbtResults?.[r.name]||[]).filter(x=>x.correct!==0&&(x.ts||0)>=w.start&&(x.ts||0)<w.end);reports[r.name]={...r,tests:tests.map(t=>({id:t.id,subjectName:t.subjectName,score:t.score,correct:t.correct,total:t.total,answers:t.answers||[]}))};});
       const pub={id:'lb-'+w.start+'-'+Date.now(),weekStart:w.start,weekEnd:w.end,weekLabel:w.label,publishedAt:Date.now(),publishedLabel:new Date().toLocaleString(),rows,reports,audience};
       try{await window.cloud.putLeaderboard('weekly',pub,'published');}catch(e){console.error(e);return showToast('Could not publish the leaderboard: '+dhErr(e));}
       state.publishedLeaderboards=[pub,...(state.publishedLeaderboards||[]).filter(x=>x.id!==pub.id)];
@@ -6838,7 +6842,7 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
   const dhUnionResults = (server, local) => {
     const map = new Map((server || []).map((r) => [r.id, r]));
     (local || []).forEach((r) => map.set(r.id, r));
-    return [...map.values()].sort((a, b) => (a.ts || 0) - (b.ts || 0));
+    return [...map.values()].filter((r) => r.correct !== 0).sort((a, b) => (a.ts || 0) - (b.ts || 0));
   };
 
   function writeGroup(g) {
