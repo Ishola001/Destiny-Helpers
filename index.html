@@ -2725,6 +2725,7 @@ if (nextView === 'student-questions' && state.view !== 'student-questions') wind
       }
     }
 
+    window.dhWho = () => ({ portal: state.portal, name: state.currentStudent?.name || null });
     function renderCore() {
       // Remove old zero-score normal CBT records, then sync the cleaned list.
       let dhPurged = false;
@@ -5291,6 +5292,7 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
             <span class="roster-text">
               <strong>${escapeHtml(st.name)}</strong>
               <small>${escapeHtml(st.course)} · ${escapeHtml(st.department)}</small>
+              <small data-presence="${escapeHtml(st.name)}">${window.dhPresenceHtml ? window.dhPresenceHtml(st.name) : ''}</small>
             </span>
             <span class="roster-stat">${att.length ? acc + "% · " + att.length + " answered" : "No attempts yet"}</span>
           </button>
@@ -7211,6 +7213,42 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
   setInterval(dhFlushOutbox, 5000);
   window.addEventListener('online', dhFlushOutbox);
   document.addEventListener('visibilitychange', dhFlushOutbox);
+
+  // Online / last seen. Tiny rows, sent without waking other phones.
+  const dhSeenAt = {};
+  let dhBeatName = null, dhBeatAt = 0, dhLoadAt = 0;
+  async function dhBeat(name, online) {
+    const id = classroomSlug(name);
+    try { await supabase.rpc('dh_apply', { ops: [{ op: 'set', path: 'presence/' + id, coll: 'presence', cg: 'presence', id, data: { name, online } }] }); } catch (e) {}
+  }
+  window.dhPresenceHtml = (name) => {
+    const p = dhSeenAt[name];
+    if (!p) return '<span style="color:#94a3b8">○ Not seen yet</span>';
+    const age = Date.now() - p.at;
+    if (p.online && age < 150000) return '<span style="color:#16a34a;font-weight:700">● Online</span>';
+    const when = age < 3600000 ? Math.max(1, Math.round(age / 60000)) + ' min ago' : new Date(p.at).toLocaleString([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+    return '<span style="color:#94a3b8">○ Last seen ' + when + '</span>';
+  };
+  async function dhPresenceTick() {
+    const who = window.dhWho && window.dhWho();
+    if (!who || document.visibilityState === 'hidden') return;
+    const name = who.portal === 'student' ? who.name : null;
+    if (dhBeatName && dhBeatName !== name) { dhBeat(dhBeatName, false); dhBeatName = null; }
+    if (name && (dhBeatName !== name || Date.now() - dhBeatAt > 60000)) { dhBeatName = name; dhBeatAt = Date.now(); dhBeat(name, true); }
+    const rows = document.querySelectorAll('[data-presence]');
+    if (who.portal !== 'admin' || !rows.length) return;
+    if (Date.now() - dhLoadAt > 30000) {
+      dhLoadAt = Date.now();
+      const { data } = await supabase.from(DH_TABLE).select('name:data->>name,online:data->online,updated_at').eq('coll', 'presence');
+      (data || []).forEach((r) => { dhSeenAt[r.name] = { online: r.online, at: Date.parse(r.updated_at) }; });
+    }
+    rows.forEach((el) => { const h = window.dhPresenceHtml(el.dataset.presence); if (el.innerHTML !== h) el.innerHTML = h; });
+  }
+  setInterval(dhPresenceTick, 5000);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') { if (dhBeatName) { dhBeat(dhBeatName, false); dhBeatName = null; } }
+    else { dhLoadAt = 0; dhPresenceTick(); }
+  });
 
   window.cloud = {
     async deletePostForever(id) { const b = writeBatch(db); b.set(doc(db, 'deletedPosts', id), { deletedAt: Date.now() }); b.delete(doc(db, 'qa', id)); await b.commit(); delete synced.qa[id]; },
