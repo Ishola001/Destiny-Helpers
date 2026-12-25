@@ -2726,6 +2726,11 @@ if (nextView === 'student-questions' && state.view !== 'student-questions') wind
     }
 
     window.dhWho = () => ({ portal: state.portal, name: state.currentStudent?.name || null });
+    // Latest time a student's own CBT work shows they were in the app.
+    window.dhLastActivity = (name) => Math.max(0,
+      ...(state.studentCbtResults?.[name] || []).map((r) => Number(r.ts) || 0),
+      ...(state.classroomSubmissions || []).filter((x) => x.studentName === name && Object.keys(x.answers || {}).length)
+        .map((x) => Math.min(Number(x.submittedAt) || Number(x.updatedAt) || 0, Number(x.endsAt) || Infinity)));
     function renderCore() {
       // Remove old zero-score normal CBT records, then sync the cleaned list.
       let dhPurged = false;
@@ -5155,7 +5160,7 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
 
       const rosterHtml = students.length
         ? `<div class="card">
-            <div class="qa-top"><h2>Students <span class="badge">${students.length}</span></h2></div>
+            <div class="qa-top"><h2>Students <span class="badge">${students.length}</span></h2><span class="badge" data-online-count style="color:#16a34a;font-weight:700">${window.dhOnlineText ? window.dhOnlineText() : 'Online: 0'}</span></div>
             <input type="search" id="rosterSearch" placeholder="Search by name, course or department" oninput="filterRoster(this.value)" />
             <div class="roster" id="rosterList">${students.map((st) => rosterRowHtml(st, st.name === sName)).join("")}</div>
             <p class="count-note">Tap a student to view their performance. Use the ⋮ menu for chat, edit, reset or delete.</p>
@@ -7219,16 +7224,19 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
   let dhBeatName = null, dhBeatAt = 0, dhLoadAt = 0;
   async function dhBeat(name, online) {
     const id = classroomSlug(name);
-    try { await supabase.rpc('dh_apply', { ops: [{ op: 'set', path: 'presence/' + id, coll: 'presence', cg: 'presence', id, data: { name, online } }] }); } catch (e) {}
+    try { await supabase.rpc('dh_apply', { ops: [{ op: 'set', path: 'presence/' + id, coll: 'presence', cg: 'presence', id, data: { name, online } }] }).then(({ error }) => { if (error) dhBeatAt = 0; }); } catch (e) { dhBeatAt = 0; }
   }
   window.dhPresenceHtml = (name) => {
-    const p = dhSeenAt[name];
+    let p = dhSeenAt[name];
+    const active = (window.dhLastActivity && window.dhLastActivity(name)) || 0;
+    if (active && (!p || (active > p.at && !p.online))) p = { at: active, online: false };
     if (!p) return '<span style="color:#94a3b8">○ Not seen yet</span>';
     const age = Date.now() - p.at;
     if (p.online && age < 150000) return '<span style="color:#16a34a;font-weight:700">● Online</span>';
     const when = age < 3600000 ? Math.max(1, Math.round(age / 60000)) + ' min ago' : new Date(p.at).toLocaleString([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
     return '<span style="color:#94a3b8">○ Last seen ' + when + '</span>';
   };
+  window.dhOnlineText = () => 'Online: ' + Object.values(dhSeenAt).filter((p) => p.online && Date.now() - p.at < 150000).length;
   async function dhPresenceTick() {
     const who = window.dhWho && window.dhWho();
     if (!who || document.visibilityState === 'hidden') return;
@@ -7242,9 +7250,11 @@ return `<div class="classroom-review-item" style="margin-top:12px"><div class="q
       const { data } = await supabase.from(DH_TABLE).select('name:data->>name,online:data->online,updated_at').eq('coll', 'presence');
       (data || []).forEach((r) => { dhSeenAt[r.name] = { online: r.online, at: Date.parse(r.updated_at) }; });
     }
+    document.querySelectorAll('[data-online-count]').forEach((el) => { const t = window.dhOnlineText(); if (el.textContent !== t) el.textContent = t; });
     rows.forEach((el) => { const h = window.dhPresenceHtml(el.dataset.presence); if (el.innerHTML !== h) el.innerHTML = h; });
   }
   setInterval(dhPresenceTick, 5000);
+  window.addEventListener('online', () => { dhBeatAt = 0; dhLoadAt = 0; dhPresenceTick(); });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') { if (dhBeatName) { dhBeat(dhBeatName, false); dhBeatName = null; } }
     else { dhLoadAt = 0; dhPresenceTick(); }
